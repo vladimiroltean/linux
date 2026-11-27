@@ -552,11 +552,7 @@ static const struct lynx_28g_proto_conf lynx_28g_proto_conf[LANE_MODE_MAX] = {
 		.spare_in = 3,
 		.smp_autoz_d1r = 2,
 		.smp_autoz_eg1r = 2,
-		.rccr0 = LNaRCCR0_CAL_EN |
-			 LNaRCCR0_CAL_DC3_DIS |
-			 LNaRCCR0_CAL_DC2_DIS |
-			 LNaRCCR0_CAL_DC1_DIS |
-			 LNaRCCR0_CAL_DC0_DIS,
+		.rccr0 = LNaRCCR0_CAL_EN,
 		.ttlcr0 = LNaTTLCR0_DATA_IN_SSC |
 			  FIELD_PREP_CONST(LNaTTLCR0_CDR_MIN_SMP_ON, 1),
 	},
