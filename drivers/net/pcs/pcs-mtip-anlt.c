@@ -1159,12 +1159,14 @@ static void mtip_anlt_poll(struct work_struct *work)
 	}
 
 out_resched:
-	/* Fast while the negotiation runs, so that a page is seen within a few
-	 * ms and not within a quarter of a second, but only for a couple of
-	 * seconds after a restart: without a partner it would run for ever */
+	/* Fast until the block reports the link, so that a page and the link
+	 * are seen within a few ms and not within a quarter of a second (the
+	 * block completes before its link bit rises: 250 ms later on
+	 * 1000Base-KX), but only for a couple of seconds after a restart:
+	 * without a partner it would run for ever */
 	schedule_delayed_work(&mtip->work,
-			      mtip->complete || time_after(jiffies, mtip->last_restart +
-							   MTIP_FAST_POLL_SPAN) ?
+			      mtip->up || time_after(jiffies, mtip->last_restart +
+						     MTIP_FAST_POLL_SPAN) ?
 			      MTIP_POLL_INTERVAL : mtip->fast_poll);
 
 out_unlock:
