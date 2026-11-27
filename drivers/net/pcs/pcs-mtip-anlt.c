@@ -582,6 +582,7 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 {
 	struct mtip_anlt *mtip = to_mtip_anlt(anlt);
 	bool changed = false;
+	bool switched = false;
 	bool moved;
 	u16 adv[MTIP_NUM_PAGE_WORDS];
 	int err;
@@ -595,8 +596,9 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 
 	if (mtip->access->window) {
 		err = mtip->access->window(mtip->ctx, interface);
-		if (err)
+		if (err < 0)
 			goto out_unlock;
+		switched = err > 0;
 	}
 
 	moved = mtip->an_enabled && mtip->cur_iface != PHY_INTERFACE_MODE_NA &&
@@ -659,7 +661,7 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 
 		mtip->moved_at = jiffies;
 		mtip->in_move = true;
-		err = mtip_anlt_revalidate(mtip, interface, to_rest);
+		err = mtip_anlt_revalidate(mtip, interface, to_rest || switched);
 		mtip->in_move = false;
 		mtip_anlt_trace(mtip, MTIP_EV_MOVE_END, err);
 		if (err > 0)
@@ -959,8 +961,12 @@ static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 
 	if (mtip->access->window) {
 		err = mtip->access->window(mtip->ctx, iface);
-		if (err)
+		if (err < 0)
 			return err;
+		/* Another block than the one we negotiated in: the exchange of
+		 * the two ends only meets if both restart
+		 */
+		force |= err > 0;
 	}
 
 	ctrl = mtip_anlt_read(mtip, MTIP_AN_CTRL);

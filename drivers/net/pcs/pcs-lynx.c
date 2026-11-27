@@ -632,7 +632,9 @@ static int lynx_pcs_anlt_move(void *ctx, phy_interface_t interface)
 	if (err)
 		return err;
 
-	return lynx_pcs_anlt_window(lynx, interface);
+	err = lynx_pcs_anlt_window(lynx, interface);
+
+	return err < 0 ? err : 0;
 }
 
 void lynx_pcs_set_lane_ops(struct phylink_pcs *pcs,
@@ -654,25 +656,33 @@ EXPORT_SYMBOL_GPL(lynx_pcs_trace);
 static int lynx_pcs_anlt_window(void *ctx, phy_interface_t interface)
 {
 	struct lynx_pcs *lynx = ctx;
+	struct mdio_device *an_mdio = lynx->mdio;
+	bool nonstd = false;
 
 	switch (interface) {
 	case PHY_INTERFACE_MODE_1000BASEKX:
-		lynx->nonstd_an_regs = false;
-		lynx->an_mdio = lynx->mdio;
-		return 0;
+		break;
 	case PHY_INTERFACE_MODE_10GKR:
-		lynx->nonstd_an_regs = lynx->lx2160a;
-		lynx->an_mdio = lynx->mdio;
-		return 0;
+		nonstd = lynx->lx2160a;
+		break;
 	case PHY_INTERFACE_MODE_25GBASEKR:
 		if (!lynx->anlt_mdio)
 			return -ENODEV;
-		lynx->nonstd_an_regs = lynx->lx2160a;
-		lynx->an_mdio = lynx->anlt_mdio;
-		return 0;
+		nonstd = lynx->lx2160a;
+		an_mdio = lynx->anlt_mdio;
+		break;
 	default:
 		return -EOPNOTSUPP;
 	}
+
+	/* 1 if this is another block or another register map than before */
+	if (an_mdio == lynx->an_mdio && nonstd == lynx->nonstd_an_regs)
+		return 0;
+
+	lynx->nonstd_an_regs = nonstd;
+	lynx->an_mdio = an_mdio;
+
+	return 1;
 }
 
 static const struct mtip_anlt_access lynx_pcs_anlt_access = {

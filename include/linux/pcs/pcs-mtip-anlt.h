@@ -60,7 +60,10 @@ enum mtip_anlt_move_mode {
  *	lock held by anlt_config(). Whoever moves the lane while the library
  *	runs has to call it again for the new interface before the library
  *	accesses the block. Optional: the registers of every technology are in
- *	the same place if it is NULL. Returns 0 or a negative error code.
+ *	the same place if it is NULL. Returns 1 if the window is another block or
+ *	another register map than the one of the previous call (the block that
+ *	the library is about to use has not been configured by it), 0 if not, or
+ *	a negative error code.
  *
  * The registers are numbered as in IEEE 802.3 Clause 45 (for example 0 is
  * the AN control register and 1 the AN status register), so that the PCS
