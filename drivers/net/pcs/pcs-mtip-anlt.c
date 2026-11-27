@@ -123,6 +123,14 @@ struct mtip_trace {
  * @our_restarts: negotiations that we restarted (PROTO)
  * @block_restarts: negotiations that the block or the partner restarted (PROTO)
  * @move_mode: who moves the lane when another technology is resolved (PROTO)
+ * @cur_iface: the interface of the last anlt_config() or move
+ * @rest_iface: the interface that the negotiation started in, where the lane
+ *	rests when the link is lost
+ * @move_to: interface that the lane has to be moved to, or NA
+ * @in_move: a move is in progress
+ * @cfg_iface: the interface that phylink configured, by the last anlt_config()
+ * @catchup_done: variant B told phylink about the interface of the lane (once
+ *	per negotiation, whatever phylink does with it)
  */
 struct mtip_anlt {
 	struct phylink_anlt anlt;
@@ -155,6 +163,12 @@ struct mtip_anlt {
 	unsigned int our_restarts;
 	unsigned int block_restarts;
 	enum mtip_anlt_move_mode move_mode;
+	phy_interface_t cur_iface;
+	phy_interface_t rest_iface;
+	phy_interface_t move_to;
+	bool in_move;
+	phy_interface_t cfg_iface;
+	bool catchup_done;
 };
 
 static struct mtip_anlt *to_mtip_anlt(struct phylink_anlt *anlt)
@@ -407,6 +421,13 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 	if (err)
 		return err;
 
+	/* The negotiation starts again where the lane rests */
+	if (mtip->move_mode != MTIP_MOVE_OFF && !mtip->in_move &&
+	    mtip->rest_iface != PHY_INTERFACE_MODE_NA &&
+	    mtip->cur_iface != mtip->rest_iface)
+		mtip->move_to = mtip->rest_iface;
+
+	mtip->catchup_done = false;
 	mtip->last_restart = jiffies;
 	mtip->our_restarts++;
 	mtip_anlt_trace(mtip, MTIP_EV_RESTART_OURS, 0);
@@ -483,6 +504,11 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 		if (err)
 			goto out_unlock;
 	}
+
+	mtip->cur_iface = interface;
+	mtip->cfg_iface = interface;
+	if (!mtip->an_enabled)
+		mtip->rest_iface = interface;
 
 	if (!linkmode_test_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, advertising)) {
 		err = mtip_anlt_config_forced(mtip);
@@ -696,6 +722,17 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 		return true;
 	}
 
+	/* The negotiation resolved to another technology than the one that the
+	 * lane runs: have the lane moved by whoever the mode says.
+	 */
+	if (mtip->move_mode != MTIP_MOVE_OFF && !mtip->in_move &&
+	    mtip->an_enabled) {
+		phy_interface_t hcd = mtip_anlt_hcd(mtip);
+
+		if (hcd != PHY_INTERFACE_MODE_NA && hcd != mtip->cur_iface)
+			mtip->move_to = hcd;
+	}
+
 	/* The link was up and the block says it is not any more: have it
 	 * exchange pages again, as it does not go back to sending pages by
 	 * itself while the partner is quiet.
@@ -714,6 +751,80 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 	mtip->pardet = pardet;
 
 	return changed;
+}
+
+/* After a move the block may have been reset by the lane mode change: look
+ * at its registers through the window of the new interface, and restart the
+ * negotiation only if it lost its configuration (or if @force).
+ */
+static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
+				bool force)
+{
+	__ETHTOOL_DECLARE_LINK_MODE_MASK(cur) = {};
+	__ETHTOOL_DECLARE_LINK_MODE_MASK(exp) = {};
+	u16 words[MTIP_NUM_PAGE_WORDS];
+	u32 flags = 0;
+	int ctrl, err;
+
+	if (mtip->access->window) {
+		err = mtip->access->window(mtip->ctx, iface);
+		if (err)
+			return err;
+	}
+
+	ctrl = mtip_anlt_read(mtip, MTIP_AN_CTRL);
+	if (ctrl < 0)
+		return ctrl;
+
+	err = mtip_anlt_read_words(mtip, MTIP_AN_ADV, words);
+	if (err)
+		return err;
+
+	mii_c73_mod_linkmode(cur, words);
+	mii_c73_mod_linkmode(exp, mtip->adv);
+
+	if (!(ctrl & MDIO_AN_CTRL1_ENABLE))
+		flags |= 1;
+	if (!linkmode_equal(cur, exp))
+		flags |= 2;
+
+	mtip_anlt_trace(mtip, MTIP_EV_REVALIDATE, flags);
+
+	if (flags || force)
+		return mtip_anlt_do_restart(mtip, false);
+
+	return 0;
+}
+
+/* Called from the work with the lock held, returns with it held */
+static void mtip_anlt_do_move(struct mtip_anlt *mtip, phy_interface_t target)
+{
+	bool to_rest = target == mtip->rest_iface;
+	int err = 0;
+
+	mtip->in_move = true;
+	mtip_anlt_trace(mtip, MTIP_EV_MOVE_START, target);
+
+	if (mtip->move_mode == MTIP_MOVE_A) {
+		/* phylink takes its own locks and calls anlt_config(), which
+		 * takes ours
+		 */
+		mutex_unlock(&mtip->lock);
+		phylink_anlt_resolved(&mtip->anlt, target);
+		mutex_lock(&mtip->lock);
+	} else if (mtip->access->move) {
+		err = mtip->access->move(mtip->ctx, target);
+		if (!err)
+			mtip->cur_iface = target;
+	} else {
+		err = -EOPNOTSUPP;
+	}
+
+	if (!err && mtip->an_enabled && mtip->cur_iface == target)
+		err = mtip_anlt_revalidate(mtip, target, to_rest);
+
+	mtip_anlt_trace(mtip, MTIP_EV_MOVE_END, err);
+	mtip->in_move = false;
 }
 
 static void mtip_anlt_poll(struct work_struct *work)
@@ -757,6 +868,30 @@ static void mtip_anlt_poll(struct work_struct *work)
 
 	if (changed)
 		phylink_anlt_change(&mtip->anlt, mtip->up);
+
+	/* Variant B: the lane moved, and phylink still has the interface that
+	 * it configured. Tell it once the block reports the link up: its major
+	 * configuration finds the lane already in the mode (the MC protocol is
+	 * set again), and then get_state() stops saying the link is down.
+	 */
+	if (mtip->move_mode == MTIP_MOVE_B && mtip->up && !mtip->catchup_done &&
+	    mtip->cur_iface != mtip->cfg_iface && !mtip->in_move) {
+		phy_interface_t iface = mtip->cur_iface;
+
+		mtip->catchup_done = true;
+		mtip_anlt_trace(mtip, MTIP_EV_CATCHUP, iface);
+		mutex_unlock(&mtip->lock);
+		phylink_anlt_resolved(&mtip->anlt, iface);
+		mutex_lock(&mtip->lock);
+	}
+
+	if (mtip->move_to != PHY_INTERFACE_MODE_NA) {
+		phy_interface_t target = mtip->move_to;
+
+		mtip->move_to = PHY_INTERFACE_MODE_NA;
+		if (mtip->an_enabled)
+			mtip_anlt_do_move(mtip, target);
+	}
 
 out_resched:
 	/* Fast while the negotiation runs, so that a page is seen within a few
@@ -943,6 +1078,7 @@ struct mtip_anlt *mtip_anlt_create(struct device *dev,
 	mtip->ctx = ctx;
 	mutex_init(&mtip->lock);
 	INIT_DELAYED_WORK(&mtip->work, mtip_anlt_poll);
+	mtip->move_to = PHY_INTERFACE_MODE_NA;
 	mtip->fast_poll = max(1UL, msecs_to_jiffies(MTIP_FAST_POLL_MS));
 	disable_delayed_work(&mtip->work);
 	mtip->work_off = true;
