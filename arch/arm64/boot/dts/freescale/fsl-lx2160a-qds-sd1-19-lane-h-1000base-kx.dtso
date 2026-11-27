@@ -27,6 +27,8 @@
  */
 &pcs3 {
 	compatible = "fsl,lx2160a-lynx-pcs", "fsl,lynx-pcs";
+	/* PROTO: the block of 25G and faster answers at 4 + lane id mod 4 */
+	fsl,anlt-mdio-address = <7>;
 };
 
 &dpmac3 {
