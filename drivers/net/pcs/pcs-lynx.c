@@ -47,6 +47,8 @@ struct lynx_pcs {
 	struct mdio_device *anlt_mdio;
 	struct mdio_device *an_mdio;
 	struct dentry *dbg;
+	const struct lynx_lane_ops *lane_ops;
+	void *lane_ctx;
 };
 
 static struct dentry *lynx_pcs_dbg_root;
@@ -99,6 +101,48 @@ static int lynx_pcs_regs_show(struct seq_file *m, void *unused)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(lynx_pcs_regs);
+
+static int lynx_pcs_trace_show(struct seq_file *m, void *unused)
+{
+	struct lynx_pcs *lynx = m->private;
+
+	mtip_anlt_trace_show(lynx->mtip, m);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(lynx_pcs_trace);
+
+static ssize_t lynx_pcs_move_mode_write(struct file *file,
+					const char __user *buf, size_t count,
+					loff_t *ppos)
+{
+	struct lynx_pcs *lynx = file->private_data;
+	char name[8];
+	int err;
+
+	if (count >= sizeof(name))
+		return -EINVAL;
+	if (copy_from_user(name, buf, count))
+		return -EFAULT;
+	name[count] = 0;
+	strim(name);
+
+	if (!strcmp(name, "off"))
+		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_OFF);
+	else if (!strcmp(name, "A"))
+		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_A);
+	else if (!strcmp(name, "B"))
+		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_B);
+	else
+		err = -EINVAL;
+
+	return err ? err : count;
+}
+
+static const struct file_operations lynx_pcs_move_mode_fops = {
+	.open = simple_open,
+	.write = lynx_pcs_move_mode_write,
+};
 
 enum sgmii_speed {
 	SGMII_SPEED_10		= 0,
@@ -428,6 +472,8 @@ static void lynx_pcs_link_up(struct phylink_pcs *pcs, unsigned int neg_mode,
 {
 	struct lynx_pcs *lynx = phylink_pcs_to_lynx(pcs);
 
+	mtip_anlt_trace(lynx->mtip, MTIP_EV_LINK_UP, interface);
+
 	switch (interface) {
 	case PHY_INTERFACE_MODE_SGMII:
 	case PHY_INTERFACE_MODE_QSGMII:
@@ -521,6 +567,53 @@ static int lynx_pcs_anlt_modify(void *ctx, int reg, u16 mask, u16 val)
  * the register map differs for now (the mdio_device and the MMD are the PCS's
  * own at 1G and 10G).
  */
+static int lynx_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
+			   phy_interface_t ifmode,
+			   const unsigned long *advertising, bool permit);
+
+static int lynx_pcs_anlt_window(void *ctx, phy_interface_t interface);
+
+/* Variant B: the negotiation resolved to another technology. The MAC puts
+ * the lanes and the MAC in the mode, the PCS side of the move is ours.
+ */
+static int lynx_pcs_anlt_move(void *ctx, phy_interface_t interface)
+{
+	__ETHTOOL_DECLARE_LINK_MODE_MASK(none) = {};
+	struct lynx_pcs *lynx = ctx;
+	int err;
+
+	if (!lynx->lane_ops)
+		return -EOPNOTSUPP;
+
+	err = lynx->lane_ops->set_mode(lynx->lane_ctx, interface);
+	if (err)
+		return err;
+
+	err = lynx_pcs_config(&lynx->pcs, PHYLINK_PCS_NEG_NONE, interface, none,
+			      true);
+	mtip_anlt_trace(lynx->mtip, MTIP_EV_MOVE_PCS, err);
+	if (err)
+		return err;
+
+	return lynx_pcs_anlt_window(lynx, interface);
+}
+
+void lynx_pcs_set_lane_ops(struct phylink_pcs *pcs,
+			   const struct lynx_lane_ops *ops, void *ctx)
+{
+	struct lynx_pcs *lynx = phylink_pcs_to_lynx(pcs);
+
+	lynx->lane_ops = ops;
+	lynx->lane_ctx = ctx;
+}
+EXPORT_SYMBOL_GPL(lynx_pcs_set_lane_ops);
+
+void lynx_pcs_trace(struct phylink_pcs *pcs, enum mtip_anlt_event ev, u32 arg)
+{
+	mtip_anlt_trace(phylink_pcs_to_lynx(pcs)->mtip, ev, arg);
+}
+EXPORT_SYMBOL_GPL(lynx_pcs_trace);
+
 static int lynx_pcs_anlt_window(void *ctx, phy_interface_t interface)
 {
 	struct lynx_pcs *lynx = ctx;
@@ -547,6 +640,7 @@ static int lynx_pcs_anlt_window(void *ctx, phy_interface_t interface)
 
 static const struct mtip_anlt_access lynx_pcs_anlt_access = {
 	.window = lynx_pcs_anlt_window,
+	.move = lynx_pcs_anlt_move,
 	.read = lynx_pcs_anlt_read,
 	.write = lynx_pcs_anlt_write,
 	.modify = lynx_pcs_anlt_modify,
@@ -590,6 +684,9 @@ static struct phylink_pcs *lynx_pcs_create(struct mdio_device *mdio)
 		lynx_pcs_dbg_root = debugfs_create_dir("lynx-pcs", NULL);
 	lynx->dbg = debugfs_create_dir(dev_name(&mdio->dev), lynx_pcs_dbg_root);
 	debugfs_create_file("regs", 0444, lynx->dbg, lynx, &lynx_pcs_regs_fops);
+	debugfs_create_file("trace", 0444, lynx->dbg, lynx, &lynx_pcs_trace_fops);
+	debugfs_create_file("move_mode", 0200, lynx->dbg, lynx,
+			    &lynx_pcs_move_mode_fops);
 
 	return lynx_to_phylink_pcs(lynx);
 }
