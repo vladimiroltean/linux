@@ -334,6 +334,7 @@ static int phylink_interface_max_speed(phy_interface_t interface)
 		return SPEED_10000;
 
 	case PHY_INTERFACE_MODE_25GBASER:
+	case PHY_INTERFACE_MODE_25GBASEKR:
 		return SPEED_25000;
 
 	case PHY_INTERFACE_MODE_XLGMII:
@@ -903,6 +904,7 @@ static int phylink_parse_mode(struct phylink *pl,
 		case PHY_INTERFACE_MODE_2500BASEX:
 		case PHY_INTERFACE_MODE_5GBASER:
 		case PHY_INTERFACE_MODE_25GBASER:
+		case PHY_INTERFACE_MODE_25GBASEKR:
 		case PHY_INTERFACE_MODE_USXGMII:
 		case PHY_INTERFACE_MODE_10G_QXGMII:
 		case PHY_INTERFACE_MODE_10GKR:
@@ -4774,6 +4776,7 @@ void phylink_mii_c45_pcs_get_state(struct mdio_device *pcs,
 		break;
 
 	case PHY_INTERFACE_MODE_25GBASER:
+	case PHY_INTERFACE_MODE_25GBASEKR:
 		state->speed = SPEED_25000;
 		state->duplex = DUPLEX_FULL;
 		break;

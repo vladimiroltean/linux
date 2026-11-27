@@ -360,6 +360,7 @@ unsigned long phy_caps_from_interface(phy_interface_t interface)
 		break;
 
 	case PHY_INTERFACE_MODE_25GBASER:
+	case PHY_INTERFACE_MODE_25GBASEKR:
 		link_caps |= BIT(LINK_CAPA_25000FD);
 		break;
 
