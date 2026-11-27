@@ -34,6 +34,8 @@ enum mtip_anlt_event {
 	MTIP_EV_LPA,		/* partner base page read, arg: word 0 (Ack = bit 14) */
 	MTIP_EV_BPSTAT,		/* 7.48 changed, arg: its value */
 	MTIP_EV_LIVENESS,	/* away from rest without a link, going back */
+	MTIP_EV_POLL_PERIOD,	/* the poll period changed, in ms */
+	MTIP_EV_FORCED_EXPIRED,	/* forced entry gave up without a PCS link */
 	MTIP_EV_CATCHUP,	/* B: phylink told the new interface, arg: it */
 	MTIP_EV_MAX,
 };

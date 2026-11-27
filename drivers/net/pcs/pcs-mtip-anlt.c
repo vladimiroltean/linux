@@ -127,6 +127,8 @@ struct mtip_trace {
  * @trace_head: index of the last event written to @trace
  * @fast_poll: poll period while the negotiation runs, in jiffies (PROTO)
  * @our_restarts: negotiations that we restarted (PROTO)
+ * @polls: runs of the poll work (PROTO)
+ * @poll_period: the period the poll was last scheduled with, in jiffies (PROTO)
  * @block_restarts: negotiations that the block or the partner restarted (PROTO)
  * @move_mode: who moves the lane when another technology is resolved (PROTO)
  * @cur_iface: the interface of the last anlt_config() or move
@@ -182,6 +184,8 @@ struct mtip_anlt {
 	atomic_t trace_head;
 	unsigned long fast_poll;	/* jiffies, while the negotiation runs */
 	unsigned int our_restarts;
+	unsigned int polls;		/* poll runs (PROTO) */
+	unsigned long poll_period;	/* last scheduled period, jiffies */
 	unsigned int block_restarts;
 	enum mtip_anlt_move_mode move_mode;
 	phy_interface_t cur_iface;
@@ -286,6 +290,8 @@ static const char * const mtip_ev_names[MTIP_EV_MAX] = {
 	[MTIP_EV_LPA] = "partner-page-w0",
 	[MTIP_EV_BPSTAT] = "bp-status-7.48",
 	[MTIP_EV_LIVENESS] = "liveness-back-to-rest",
+	[MTIP_EV_POLL_PERIOD] = "poll-period-ms",
+	[MTIP_EV_FORCED_EXPIRED] = "forced-expired",
 };
 
 /* The ring, oldest first, as microseconds since the first entry. The ring is
@@ -297,10 +303,10 @@ void mtip_anlt_trace_show(struct mtip_anlt *mtip, struct seq_file *m)
 	unsigned int i, n = min_t(unsigned int, head, MTIP_TRACE_SIZE);
 	u64 t0 = 0;
 
-	seq_printf(m, "move_mode %d fast_poll_ms %u our_restarts %u block_restarts %u\n",
+	seq_printf(m, "move_mode %d fast_poll_ms %u our_restarts %u block_restarts %u polls %u\n",
 		   mtip_anlt_get_move_mode(mtip),
 		   jiffies_to_msecs(mtip->fast_poll), mtip->our_restarts,
-		   mtip->block_restarts);
+		   mtip->block_restarts, mtip->polls);
 	for (i = 0; i < n; i++) {
 		struct mtip_trace *t =
 			&mtip->trace[(head - n + 1 + i) % MTIP_TRACE_SIZE];
@@ -997,6 +1003,8 @@ static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 		mtip_anlt_reset_cache(mtip);
 		mtip->forced_hw = true;
 		mtip->forced_until = jiffies + 2 * HZ;
+		/* No restart here, but the partner is about to answer: poll fast */
+		mtip->last_restart = jiffies;
 		return 0;
 	}
 
@@ -1049,6 +1057,7 @@ static void mtip_anlt_poll(struct work_struct *work)
 {
 	struct mtip_anlt *mtip = container_of(work, struct mtip_anlt,
 					      work.work);
+	unsigned long period;
 	bool changed = false;
 	int stat, i;
 
@@ -1061,8 +1070,25 @@ static void mtip_anlt_poll(struct work_struct *work)
 		/* The PCS is read by phylink: have it look, until it saw the
 		 * link or gave up
 		 */
-		if (time_before(jiffies, mtip->forced_until))
+		if (time_before(jiffies, mtip->forced_until)) {
 			phylink_anlt_change(&mtip->anlt, true);
+			goto out_resched;
+		}
+
+		/* No PCS link within the window: the partner did not follow.
+		 * Leave the forced mode and negotiate again; the liveness
+		 * below then takes the lane back to rest if nobody answers
+		 */
+		if (!mtip->up) {
+			int err;
+
+			mtip_anlt_trace(mtip, MTIP_EV_FORCED_EXPIRED, 0);
+			err = mtip_anlt_do_restart(mtip, false);
+			if (err)
+				dev_err_ratelimited(mtip->dev,
+						    "Failed to restart autoneg: %pe\n",
+						    ERR_PTR(err));
+		}
 		goto out_resched;
 	}
 
@@ -1165,15 +1191,21 @@ static void mtip_anlt_poll(struct work_struct *work)
 	}
 
 out_resched:
+	mtip->polls++;
 	/* Fast until the block reports the link, so that a page and the link
 	 * are seen within a few ms and not within a quarter of a second (the
 	 * block completes before its link bit rises: 250 ms later on
 	 * 1000Base-KX), but only for a couple of seconds after a restart:
 	 * without a partner it would run for ever */
-	schedule_delayed_work(&mtip->work,
-			      mtip->up || time_after(jiffies, mtip->last_restart +
-						     MTIP_FAST_POLL_SPAN) ?
-			      MTIP_POLL_INTERVAL : mtip->fast_poll);
+	period = mtip->up || time_after(jiffies, mtip->last_restart +
+					MTIP_FAST_POLL_SPAN) ?
+		 MTIP_POLL_INTERVAL : mtip->fast_poll;
+	if (period != mtip->poll_period) {
+		mtip->poll_period = period;
+		mtip_anlt_trace(mtip, MTIP_EV_POLL_PERIOD,
+				jiffies_to_msecs(period));
+	}
+	schedule_delayed_work(&mtip->work, period);
 
 out_unlock:
 	mutex_unlock(&mtip->lock);
