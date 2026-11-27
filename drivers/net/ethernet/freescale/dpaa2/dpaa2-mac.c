@@ -380,15 +380,73 @@ static void dpaa2_mac_config(struct phylink_config *config, unsigned int mode,
 		return;
 
 	/* This happens only if we support changing of protocol at runtime */
+	mutex_lock(&mac->lane_lock);
+
+	/* A negotiation moved the lane to another interface than the one
+	 * phylink configures now (a configuration that raced with it): the
+	 * lane stays where the negotiation put it.
+	 */
+	if (mac->lane_owned != PHY_INTERFACE_MODE_NA &&
+	    mac->lane_owned != state->interface) {
+		mutex_unlock(&mac->lane_lock);
+		return;
+	}
+
+	if (mac->pcs)
+		lynx_pcs_trace(mac->pcs, MTIP_EV_MAC_CONFIG, state->interface);
+
 	err = dpmac_set_protocol(mac->mc_io, 0, mac->mc_dev->mc_handle,
 				 dpmac_eth_if_mode(state->interface));
+	if (mac->pcs)
+		lynx_pcs_trace(mac->pcs, MTIP_EV_MOVE_MC, err);
 	if (err)
 		netdev_err(mac->net_dev,  "dpmac_set_protocol() = %d\n", err);
 
 	err = phy_set_mode_ext(mac->serdes_phy, PHY_MODE_ETHERNET, state->interface);
+	if (mac->pcs)
+		lynx_pcs_trace(mac->pcs, MTIP_EV_MOVE_LANE, err);
 	if (err)
 		netdev_err(mac->net_dev, "phy_set_mode_ext() = %d\n", err);
+
+	mac->lane_owned = PHY_INTERFACE_MODE_NA;
+	if (mac->pcs)
+		lynx_pcs_trace(mac->pcs, MTIP_EV_MAC_CONFIG_END, 0);
+	mutex_unlock(&mac->lane_lock);
 }
+
+/* Variant B: the PCS driver moves the lanes on behalf of the negotiation. The
+ * MC protocol and the lane are timed separately, and the lane is marked as
+ * owned by the negotiation until phylink's own configuration catches up.
+ */
+static int dpaa2_mac_lane_set_mode(void *ctx, phy_interface_t interface)
+{
+	struct dpaa2_mac *mac = ctx;
+	int err;
+
+	if (!mac->serdes_phy)
+		return -ENODEV;
+
+	mutex_lock(&mac->lane_lock);
+	mac->lane_owned = interface;
+
+	err = dpmac_set_protocol(mac->mc_io, 0, mac->mc_dev->mc_handle,
+				 dpmac_eth_if_mode(interface));
+	lynx_pcs_trace(mac->pcs, MTIP_EV_MOVE_MC, err);
+	if (!err) {
+		err = phy_set_mode_ext(mac->serdes_phy, PHY_MODE_ETHERNET,
+				       interface);
+		lynx_pcs_trace(mac->pcs, MTIP_EV_MOVE_LANE, err);
+	}
+	if (err)
+		mac->lane_owned = PHY_INTERFACE_MODE_NA;
+	mutex_unlock(&mac->lane_lock);
+
+	return err;
+}
+
+static const struct lynx_lane_ops dpaa2_mac_lane_ops = {
+	.set_mode = dpaa2_mac_lane_set_mode,
+};
 
 static void dpaa2_mac_link_up(struct phylink_config *config,
 			      struct phy_device *phy,
@@ -617,6 +675,10 @@ void dpaa2_mac_stop(struct dpaa2_mac *mac)
 
 	phylink_stop(mac->phylink);
 
+	mutex_lock(&mac->lane_lock);
+	mac->lane_owned = PHY_INTERFACE_MODE_NA;
+	mutex_unlock(&mac->lane_lock);
+
 	if (mac->serdes_phy)
 		phy_power_off(mac->serdes_phy);
 }
@@ -715,6 +777,11 @@ int dpaa2_mac_connect(struct dpaa2_mac *mac)
 	memset(&mac->phylink_config, 0, sizeof(mac->phylink_config));
 	mac->phylink_config.dev = &net_dev->dev;
 	mac->phylink_config.type = PHYLINK_NETDEV;
+
+	mutex_init(&mac->lane_lock);
+	mac->lane_owned = PHY_INTERFACE_MODE_NA;
+	if (mac->pcs && mac->serdes_phy)
+		lynx_pcs_set_lane_ops(mac->pcs, &dpaa2_mac_lane_ops, mac);
 
 	mac->phylink_config.mac_capabilities = MAC_SYM_PAUSE | MAC_ASYM_PAUSE |
 		MAC_10FD | MAC_100FD | MAC_1000FD | MAC_2500FD | MAC_5000FD |

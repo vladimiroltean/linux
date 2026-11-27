@@ -32,6 +32,9 @@ struct dpaa2_mac {
 	enum dpmac_link_type if_link_type;
 	struct phylink_pcs *pcs;
 	struct dentry *dbg;
+	/* PROTO: the lane is owned by a negotiation (variant B) */
+	struct mutex lane_lock;
+	phy_interface_t lane_owned;
 	struct fwnode_handle *fw_node;
 
 	struct phy *serdes_phy;
