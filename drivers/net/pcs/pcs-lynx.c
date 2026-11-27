@@ -629,12 +629,11 @@ static int lynx_pcs_anlt_move(void *ctx, phy_interface_t interface)
 	err = lynx_pcs_config(&lynx->pcs, PHYLINK_PCS_NEG_NONE, interface, none,
 			      true);
 	mtip_anlt_trace(lynx->mtip, MTIP_EV_MOVE_PCS, err);
-	if (err)
-		return err;
 
-	err = lynx_pcs_anlt_window(lynx, interface);
-
-	return err < 0 ? err : 0;
+	/* The window is selected by the revalidation that follows: its first
+	 * AN access asks window(), which then returns 1 and forces the restart
+	 */
+	return err;
 }
 
 void lynx_pcs_set_lane_ops(struct phylink_pcs *pcs,
