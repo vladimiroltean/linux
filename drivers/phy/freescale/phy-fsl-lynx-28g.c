@@ -59,6 +59,8 @@
 #define PLLnCR1_FRATE_5G_25GVCO			0x10
 #define PLLnCR1_FRATE_10G_20GVCO		0x6
 #define PLLnCR1_FRATE_12G_25GVCO		0x16
+#define PLLnCR1_EX_DLY_SEL			GENMASK(1, 0)
+#define PLLnCR1_EX_DLY_SEL_312_5_MHZ		2
 
 /* Per SerDes lane registers */
 /* Lane a General Control Register */
@@ -364,6 +366,37 @@ static const struct lynx_28g_proto_conf lynx_28g_proto_conf[LANE_MODE_MAX] = {
 		.ttlcr0 = LNaTTLCR0_TTL_SLO_PM_BYP |
 			  LNaTTLCR0_DATA_IN_SSC,
 	},
+	[LANE_MODE_1000BASEKX] = {
+		.proto_sel = LNaGCR0_PROTO_SEL_SGMII,
+		.if_width = LNaGCR0_IF_WIDTH_10_BIT,
+		.teq_type = EQ_TYPE_NO_EQ,
+		.sgn_preq = 1,
+		.ratio_preq = 0,
+		.sgn_post1q = 1,
+		.ratio_post1q = 0,
+		.amp_red = 0,
+		.adpt_eq = 48,
+		.enter_idle_flt_sel = 0,
+		.exit_idle_flt_sel = 0,
+		.data_lost_th_sel = 0,
+		.gk2ovd = 0x1f,
+		.gk3ovd = 0,
+		.gk4ovd = 0,
+		.gk2ovd_en = 1,
+		.gk3ovd_en = 1,
+		.gk4ovd_en = 0,
+		.eq_offset_ovd = 0x1f,
+		.eq_offset_ovd_en = 0,
+		.eq_offset_rng_dbl = 0,
+		.eq_blw_sel = 0,
+		.eq_boost = 0,
+		.spare_in = 0,
+		.smp_autoz_d1r = 0,
+		.smp_autoz_eg1r = 0,
+		.rccr0 = LNaRCCR0_CAL_EN,
+		.ttlcr0 = LNaTTLCR0_TTL_SLO_PM_BYP |
+			  LNaTTLCR0_DATA_IN_SSC,
+	},
 	[LANE_MODE_USXGMII] = {
 		.proto_sel = LNaGCR0_PROTO_SEL_XFI,
 		.if_width = LNaGCR0_IF_WIDTH_20_BIT,
@@ -426,6 +459,37 @@ static const struct lynx_28g_proto_conf lynx_28g_proto_conf[LANE_MODE_MAX] = {
 		.ttlcr0 = LNaTTLCR0_TTL_SLO_PM_BYP |
 			  LNaTTLCR0_DATA_IN_SSC,
 	},
+	[LANE_MODE_10GBASEKR] = {
+		.proto_sel = LNaGCR0_PROTO_SEL_XFI,
+		.if_width = LNaGCR0_IF_WIDTH_20_BIT,
+		.teq_type = EQ_TYPE_3TAP,
+		.sgn_preq = 1,
+		.ratio_preq = 2,
+		.sgn_post1q = 1,
+		.ratio_post1q = 5,
+		.amp_red = 0,
+		.adpt_eq = 41,
+		.enter_idle_flt_sel = 0,
+		.exit_idle_flt_sel = 0,
+		.data_lost_th_sel = 0,
+		.gk2ovd = 0,
+		.gk3ovd = 0,
+		.gk4ovd = 0,
+		.gk2ovd_en = 0,
+		.gk3ovd_en = 0,
+		.gk4ovd_en = 0,
+		.eq_offset_ovd = 0x1f,
+		.eq_offset_ovd_en = 0,
+		.eq_offset_rng_dbl = 1,
+		.eq_blw_sel = 1,
+		.eq_boost = 0,
+		.spare_in = 0,
+		.smp_autoz_d1r = 2,
+		.smp_autoz_eg1r = 0,
+		.rccr0 = LNaRCCR0_CAL_EN,
+		.ttlcr0 = LNaTTLCR0_TTL_SLO_PM_BYP |
+			  LNaTTLCR0_DATA_IN_SSC,
+	},
 	[LANE_MODE_25GBASER] = {
 		.proto_sel = LNaGCR0_PROTO_SEL_25G,
 		.if_width = LNaGCR0_IF_WIDTH_40_BIT,
@@ -436,6 +500,41 @@ static const struct lynx_28g_proto_conf lynx_28g_proto_conf[LANE_MODE_MAX] = {
 		.ratio_post1q = 7,
 		.amp_red = 0,
 		.adpt_eq = 48,
+		.enter_idle_flt_sel = 0,
+		.exit_idle_flt_sel = 0,
+		.data_lost_th_sel = 0,
+		.gk2ovd = 0,
+		.gk3ovd = 0,
+		.gk4ovd = 5,
+		.gk2ovd_en = 0,
+		.gk3ovd_en = 0,
+		.gk4ovd_en = 1,
+		.eq_offset_ovd = 0x1f,
+		.eq_offset_ovd_en = 0,
+		.eq_offset_rng_dbl = 1,
+		.eq_blw_sel = 1,
+		.eq_boost = 2,
+		.spare_in = 3,
+		.smp_autoz_d1r = 2,
+		.smp_autoz_eg1r = 2,
+		.rccr0 = LNaRCCR0_CAL_EN |
+			 LNaRCCR0_CAL_DC3_DIS |
+			 LNaRCCR0_CAL_DC2_DIS |
+			 LNaRCCR0_CAL_DC1_DIS |
+			 LNaRCCR0_CAL_DC0_DIS,
+		.ttlcr0 = LNaTTLCR0_DATA_IN_SSC |
+			  FIELD_PREP_CONST(LNaTTLCR0_CDR_MIN_SMP_ON, 1),
+	},
+	[LANE_MODE_25GBASEKR] = {
+		.proto_sel = LNaGCR0_PROTO_SEL_25G,
+		.if_width = LNaGCR0_IF_WIDTH_40_BIT,
+		.teq_type = EQ_TYPE_3TAP,
+		.sgn_preq = 1,
+		.ratio_preq = 2,
+		.sgn_post1q = 1,
+		.ratio_post1q = 7,
+		.amp_red = 0, // FIXME 32 for C2C?
+		.adpt_eq = 38,
 		.enter_idle_flt_sel = 0,
 		.exit_idle_flt_sel = 0,
 		.data_lost_th_sel = 0,
@@ -472,6 +571,7 @@ static void lynx_28g_lane_set_nrate(struct lynx_28g_lane *lane,
 	case PLLnCR1_FRATE_5G_25GVCO:
 		switch (lane_mode) {
 		case LANE_MODE_1000BASEX_SGMII:
+		case LANE_MODE_1000BASEKX:
 			lynx_28g_lane_rmw(lane, LNaTGCR0,
 					  FIELD_PREP(LNaTGCR0_N_RATE, LNaTGCR0_N_RATE_QUARTER),
 					  LNaTGCR0_N_RATE);
@@ -487,6 +587,7 @@ static void lynx_28g_lane_set_nrate(struct lynx_28g_lane *lane,
 		switch (lane_mode) {
 		case LANE_MODE_10GBASER:
 		case LANE_MODE_USXGMII:
+		case LANE_MODE_10GBASEKR:
 			lynx_28g_lane_rmw(lane, LNaTGCR0,
 					  FIELD_PREP(LNaTGCR0_N_RATE, LNaTGCR0_N_RATE_FULL),
 					  LNaTGCR0_N_RATE);
@@ -501,6 +602,7 @@ static void lynx_28g_lane_set_nrate(struct lynx_28g_lane *lane,
 	case PLLnCR1_FRATE_12G_25GVCO:
 		switch (lane_mode) {
 		case LANE_MODE_25GBASER:
+		case LANE_MODE_25GBASEKR:
 			lynx_28g_lane_rmw(lane, LNaTGCR0,
 					  FIELD_PREP(LNaTGCR0_N_RATE, LNaTGCR0_N_RATE_DOUBLE),
 					  LNaTGCR0_N_RATE);
@@ -682,17 +784,20 @@ static int lynx_28g_get_pccr(enum lynx_lane_mode lane_mode, int lane,
 {
 	switch (lane_mode) {
 	case LANE_MODE_1000BASEX_SGMII:
+	case LANE_MODE_1000BASEKX:
 		pccr->offset = PCC8;
 		pccr->width = 4;
 		pccr->shift = SGMII_CFG(lane);
 		break;
 	case LANE_MODE_USXGMII:
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		pccr->offset = PCCC;
 		pccr->width = 4;
 		pccr->shift = SXGMII_CFG(lane);
 		break;
 	case LANE_MODE_25GBASER:
+	case LANE_MODE_25GBASEKR:
 		pccr->offset = PCCD;
 		pccr->width = 4;
 		pccr->shift = E25G_CFG(lynx_28g_e25g_pcvt(lane));
@@ -708,11 +813,14 @@ static int lynx_28g_get_pcvt_offset(int lane, enum lynx_lane_mode lane_mode)
 {
 	switch (lane_mode) {
 	case LANE_MODE_1000BASEX_SGMII:
+	case LANE_MODE_1000BASEKX:
 		return SGMIIaCR0(lane);
 	case LANE_MODE_USXGMII:
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		return SXGMIIaCR0(lane);
 	case LANE_MODE_25GBASER:
+	case LANE_MODE_25GBASEKR:
 		return E25GaCR0(lynx_28g_e25g_pcvt(lane));
 	default:
 		return -EOPNOTSUPP;
@@ -724,6 +832,7 @@ static bool lx2160a_serdes1_lane_supports_mode(int lane,
 {
 	switch (mode) {
 	case LANE_MODE_25GBASER:
+	case LANE_MODE_25GBASEKR:
 		return lane != 2 && lane != 3;
 	default:
 		return true;
@@ -735,9 +844,11 @@ static bool lx2160a_serdes2_lane_supports_mode(int lane,
 {
 	switch (mode) {
 	case LANE_MODE_1000BASEX_SGMII:
+	case LANE_MODE_1000BASEKX:
 		return true;
 	case LANE_MODE_USXGMII:
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		return lane == 6 || lane == 7;
 	default:
 		return false;
@@ -911,6 +1022,7 @@ static int lynx_28g_lane_disable_pcvt(struct lynx_28g_lane *lane,
 
 	switch (lane_mode) {
 	case LANE_MODE_1000BASEX_SGMII:
+	case LANE_MODE_1000BASEKX:
 		err = lynx_pcvt_rmw(lane, lane_mode, CR(1), 0,
 				    SGMIIaCR1_SGPCS_EN);
 		break;
@@ -935,6 +1047,7 @@ static int lynx_28g_lane_enable_pcvt(struct lynx_28g_lane *lane,
 
 	switch (lane_mode) {
 	case LANE_MODE_1000BASEX_SGMII:
+	case LANE_MODE_1000BASEKX:
 		err = lynx_pcvt_rmw(lane, lane_mode, CR(1), SGMIIaCR1_SGPCS_EN,
 				    SGMIIaCR1_SGPCS_EN);
 		break;
@@ -945,16 +1058,21 @@ static int lynx_28g_lane_enable_pcvt(struct lynx_28g_lane *lane,
 	val = 0;
 
 	switch (lane_mode) {
+	case LANE_MODE_1000BASEKX:
+		val |= PCC8_SGMIIa_KX;
+		fallthrough;
 	case LANE_MODE_1000BASEX_SGMII:
 		val |= PCC8_SGMIIa_CFG;
 		break;
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		val |= PCCC_SXGMIIn_XFI;
 		fallthrough;
 	case LANE_MODE_USXGMII:
 		val |= PCCC_SXGMIIn_CFG;
 		break;
 	case LANE_MODE_25GBASER:
+	case LANE_MODE_25GBASEKR:
 		val |= PCCD_E25Gn_CFG;
 		break;
 	default:
@@ -968,20 +1086,66 @@ static int lynx_28g_lane_enable_pcvt(struct lynx_28g_lane *lane,
 	return err;
 }
 
-/* 1000Base-KX needs the PLL's EX_DLY_CLK, which this driver does not control */
-static bool lynx_28g_mode_rejected(enum phy_mode mode, int submode)
-{
-	return mode == PHY_MODE_ETHERNET &&
-	       phy_interface_to_lane_mode(submode) == LANE_MODE_1000BASEKX;
-}
-
 static int lynx_28g_validate(struct phy *phy, enum phy_mode mode, int submode,
 			     union phy_configure_opts *opts)
 {
-	if (lynx_28g_mode_rejected(mode, submode))
-		return -EOPNOTSUPP;
-
 	return lynx_phy_mode_to_lane_mode(phy, mode, submode, NULL);
+}
+
+/* 1000Base-KX lanes need their PLL to generate 312.5 MHz through EX_DLY_CLK
+ * (PLLnCR1[EX_DLY_SEL]) for the AN/LT block. Shared by all the KX lanes of the
+ * PLL, so reference counted; a PLL whose EX_DLY_CLK was enabled by the RCW
+ * starts at 1 and is never turned off.
+ */
+static void lynx_28g_lane_get_ex_dly_clk(struct lynx_lane *lane,
+					 enum lynx_lane_mode mode)
+{
+	struct lynx_priv *priv = lane->priv;
+	struct lynx_pll *pll;
+
+	if (mode != LANE_MODE_1000BASEKX)
+		return;
+
+	pll = lynx_pll_get(priv, mode);
+	if (!pll)
+		return;
+
+	spin_lock(&priv->pcc_lock);
+	if (!pll->ex_dly_clk_use_count++) {
+		dev_info(priv->dev, "Turning on EX_DLY_CLK on PLL%c\n",
+			 pll->id == 0 ? 'F' : 'S');
+		lynx_rmw(priv, PLLnCR1(pll->id),
+			 FIELD_PREP(PLLnCR1_EX_DLY_SEL,
+				    PLLnCR1_EX_DLY_SEL_312_5_MHZ),
+			 PLLnCR1_EX_DLY_SEL);
+	}
+	spin_unlock(&priv->pcc_lock);
+}
+
+static void lynx_28g_lane_put_ex_dly_clk(struct lynx_lane *lane,
+					 enum lynx_lane_mode mode)
+{
+	struct lynx_priv *priv = lane->priv;
+	struct lynx_pll *pll;
+
+	if (mode != LANE_MODE_1000BASEKX)
+		return;
+
+	pll = lynx_pll_get(priv, mode);
+	if (!pll)
+		return;
+
+	spin_lock(&priv->pcc_lock);
+	if (WARN_ON(!pll->ex_dly_clk_use_count))
+		goto out;
+
+	if (!--pll->ex_dly_clk_use_count) {
+		dev_info(priv->dev, "Turning off EX_DLY_CLK on PLL%c\n",
+			 pll->id == 0 ? 'F' : 'S');
+		lynx_rmw(priv, PLLnCR1(pll->id), 0, PLLnCR1_EX_DLY_SEL);
+	}
+out:
+	spin_unlock(&priv->pcc_lock);
 }
 
 static int lynx_28g_set_mode(struct phy *phy, enum phy_mode mode, int submode)
@@ -990,9 +1154,6 @@ static int lynx_28g_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 	int powered_up = lane->powered_up;
 	enum lynx_lane_mode lane_mode;
 	int err;
-
-	if (lynx_28g_mode_rejected(mode, submode))
-		return -EOPNOTSUPP;
 
 	err = lynx_phy_mode_to_lane_mode(phy, mode, submode, &lane_mode);
 	if (err)
@@ -1017,6 +1178,9 @@ static int lynx_28g_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 	lynx_28g_lane_change_proto_conf(lane, lane_mode);
 	lynx_28g_lane_remap_pll(lane, lane_mode);
 	WARN_ON(lynx_28g_lane_enable_pcvt(lane, lane_mode));
+
+	lynx_28g_lane_get_ex_dly_clk(lane, lane_mode);
+	lynx_28g_lane_put_ex_dly_clk(lane, lane->mode);
 
 	lane->mode = lane_mode;
 
@@ -1072,6 +1236,7 @@ static const struct phy_ops lynx_28g_ops = {
 
 static void lynx_28g_pll_read_configuration(struct lynx_pll *pll)
 {
+	int ex_dly_sel;
 	u32 val;
 
 	val = lynx_pll_read(pll, PLLnRSTCTL);
@@ -1087,20 +1252,32 @@ static void lynx_28g_pll_read_configuration(struct lynx_pll *pll)
 	if (!pll->enabled)
 		return;
 
+	/* Someone else already uses EX_DLY_CLK: never turn it off */
+	ex_dly_sel = FIELD_GET(PLLnCR1_EX_DLY_SEL, val);
+	if (ex_dly_sel)
+		pll->ex_dly_clk_use_count = 1;
+
 	switch (pll->frate_sel) {
 	case PLLnCR1_FRATE_5G_10GVCO:
 	case PLLnCR1_FRATE_5G_25GVCO:
 		/* 5GHz clock net */
 		__set_bit(LANE_MODE_1000BASEX_SGMII, pll->supported);
+		/* 1000Base-KX needs EX_DLY_CLK at 312.5 MHz, which another
+		 * user of the PLL may have provisioned differently.
+		 */
+		if (!ex_dly_sel || ex_dly_sel == PLLnCR1_EX_DLY_SEL_312_5_MHZ)
+			__set_bit(LANE_MODE_1000BASEKX, pll->supported);
 		break;
 	case PLLnCR1_FRATE_10G_20GVCO:
 		/* 10.3125GHz clock net */
 		__set_bit(LANE_MODE_10GBASER, pll->supported);
 		__set_bit(LANE_MODE_USXGMII, pll->supported);
+		__set_bit(LANE_MODE_10GBASEKR, pll->supported);
 		break;
 	case PLLnCR1_FRATE_12G_25GVCO:
 		/* 12.890625GHz clock net */
 		__set_bit(LANE_MODE_25GBASER, pll->supported);
+		__set_bit(LANE_MODE_25GBASEKR, pll->supported);
 		break;
 	default:
 		/* 6GHz, 8GHz */
@@ -1116,7 +1293,11 @@ static void lynx_28g_lane_read_configuration(struct lynx_28g_lane *lane)
 	protocol = FIELD_GET(LNaPSS_TYPE, pss);
 	switch (protocol) {
 	case LNaPSS_TYPE_SGMII:
-		lane->mode = LANE_MODE_1000BASEX_SGMII;
+		lynx_pccr_read(lane, LANE_MODE_1000BASEX_SGMII, &pccr);
+		if (pccr & PCC8_SGMIIa_KX)
+			lane->mode = LANE_MODE_1000BASEKX;
+		else
+			lane->mode = LANE_MODE_1000BASEX_SGMII;
 		break;
 	case LNaPSS_TYPE_XFI:
 		lynx_pccr_read(lane, LANE_MODE_10GBASER, &pccr);
@@ -1131,6 +1312,13 @@ static void lynx_28g_lane_read_configuration(struct lynx_28g_lane *lane)
 	default:
 		lane->mode = LANE_MODE_UNKNOWN;
 	}
+
+	/* A lane that the RCW left in 1000Base-KX holds a reference on its
+	 * PLL's EX_DLY_CLK too, so that the lane leaving that mode does not
+	 * take away the reference of another user.
+	 */
+	if (lane->mode == LANE_MODE_1000BASEKX)
+		lynx_28g_lane_get_ex_dly_clk(lane, lane->mode);
 }
 
 static const struct lynx_info lynx_info_compat = {

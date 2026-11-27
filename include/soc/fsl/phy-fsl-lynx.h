@@ -12,8 +12,10 @@ enum lynx_lane_mode {
 	LANE_MODE_QSGMII,
 	LANE_MODE_10G_QXGMII,
 	LANE_MODE_10GBASER,
+	LANE_MODE_10GBASEKR,
 	LANE_MODE_USXGMII,
 	LANE_MODE_25GBASER,
+	LANE_MODE_25GBASEKR,
 	LANE_MODE_MAX,
 };
 
@@ -35,6 +37,7 @@ static inline bool lynx_lane_mode_uses_xgmii_mac(enum lynx_lane_mode mode)
 {
 	switch (mode) {
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 	case LANE_MODE_USXGMII:
 		return true;
 	default:
