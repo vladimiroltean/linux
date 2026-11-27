@@ -802,6 +802,8 @@ void phylink_mac_change(struct phylink *, bool up);
 void phylink_pcs_change(struct phylink_pcs *, bool up);
 void phylink_anlt_change(struct phylink_anlt *anlt, bool up);
 void phylink_anlt_resolved(struct phylink_anlt *anlt, phy_interface_t interface);
+void phylink_anlt_request_interface(struct phylink_anlt *anlt,
+				    phy_interface_t interface);
 
 int phylink_pcs_pre_init(struct phylink *pl, struct phylink_pcs *pcs);
 

@@ -80,6 +80,7 @@ struct phylink {
 	unsigned int pcs_state;
 
 	DECLARE_PHY_INTERFACE_MASK(anlt_interfaces);
+	phy_interface_t anlt_requested;
 	__ETHTOOL_DECLARE_LINK_MODE_MASK(anlt_linkmodes);
 	bool anlt_active;
 
@@ -1790,6 +1791,27 @@ static void phylink_resolve(struct work_struct *w)
 	} else {
 		phylink_mac_pcs_get_state(pl, &link_state);
 
+		/* The anlt asked for another interface, because the negotiation
+		 * resolved to another technology: take the interface-change
+		 * path below, and read the link again for the new interface.
+		 */
+		if (pl->anlt && !phy) {
+			phy_interface_t req = READ_ONCE(pl->anlt_requested);
+
+			if (req != PHY_INTERFACE_MODE_NA) {
+				WRITE_ONCE(pl->anlt_requested,
+					   PHY_INTERFACE_MODE_NA);
+				if (req != pl->link_config.interface &&
+				    test_bit(req, pl->config->supported_interfaces) &&
+				    phylink_anlt_managed(pl, req)) {
+					link_state.interface = req;
+					link_state.link = false;
+					mac_config = true;
+					retrigger = true;
+				}
+			}
+		}
+
 		/* The PCS may have a latching link-fail indicator. If the link
 		 * was up, bring the link down and re-trigger the resolve.
 		 * Otherwise, re-read the PCS state to get the current status
@@ -2197,6 +2219,7 @@ struct phylink *phylink_create(struct phylink_config *config,
 
 	pl->config = config;
 	pl->anlt = config->anlt;
+	pl->anlt_requested = PHY_INTERFACE_MODE_NA;
 	if (pl->anlt) {
 		pl->anlt->ops->anlt_get_caps(pl->anlt, pl->anlt_interfaces,
 					     pl->anlt_linkmodes);
@@ -2836,6 +2859,30 @@ out:
 	mutex_unlock(&pl->phydev_mutex);
 }
 EXPORT_SYMBOL_GPL(phylink_anlt_resolved);
+
+/**
+ * phylink_anlt_request_interface() - ask for another interface, asynchronously
+ * @anlt: pointer to the &struct phylink_anlt passed in &phylink_config.anlt
+ * @interface: the interface of the technology that the negotiation resolved to
+ *
+ * PROTO. The queue-only counterpart of phylink_anlt_resolved(), like
+ * phylink_anlt_change(): it records @interface and schedules the resolve work,
+ * which does the link down and the major configuration for it with the
+ * interface change path of a PHY. May be called from any sleeping context,
+ * with any lock held.
+ */
+void phylink_anlt_request_interface(struct phylink_anlt *anlt,
+				    phy_interface_t interface)
+{
+	struct phylink *pl = anlt->pl;
+
+	if (!pl)
+		return;
+
+	WRITE_ONCE(pl->anlt_requested, interface);
+	phylink_run_resolve(pl);
+}
+EXPORT_SYMBOL_GPL(phylink_anlt_request_interface);
 
 static irqreturn_t phylink_link_handler(int irq, void *data)
 {
