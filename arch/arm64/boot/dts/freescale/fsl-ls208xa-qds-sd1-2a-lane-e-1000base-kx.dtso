@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device Tree fragment for LS208xA QDS board, SerDes 1 protocol 0x2a,
+ * with lane E (DPMAC 4) on a 1000BASE-KX backplane link
+ *
+ * Copyright 2023-2026 NXP
+ *
+ * Requires an RCW with SerDes 1 protocol 0x2a. The link is negotiated
+ * with Clause 73 by the autonegotiation block of the Lynx PCS of DPMAC 4.
+ */
+
+/dts-v1/;
+/plugin/;
+
+&serdes1 {
+	status = "okay";
+};
+
+&pcs_mdio4 {
+	status = "okay";
+};
+
+&dpmac4 {
+	phy-mode = "1000base-kx";
+	managed = "in-band-status";
+	phys = <&serdes1_lane_e>;
+};
