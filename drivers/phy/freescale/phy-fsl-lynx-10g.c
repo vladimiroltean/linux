@@ -291,6 +291,31 @@ static const struct lynx_10g_proto_conf lynx_10g_proto_conf[LANE_MODE_MAX] = {
 		.amp_red = 7,
 		.ttlcr0 = 0x00000400,
 	},
+	[LANE_MODE_10GBASEKR] = {
+		.proto_sel = PROTO_SEL_XFI_10GBASER_KR_SXGMII,
+		.if20bit_en = 1,
+		.reidl_th = 0,
+		.reidl_ex_msb = 0,
+		.reidl_ex_sel = 0,
+		.reidl_et_msb = 0,
+		.reidl_et_sel = 0,
+		.islew_rctl = 2,
+		.oslew_rctl = 2,
+		.rxeq_bst = 1,
+		.gk2ovd = 0,
+		.gk3ovd = 0,
+		.gk2ovd_en = 0,
+		.gk3ovd_en = 0,
+		.base_wand = 1,
+		.teq_type = EQ_TYPE_3TAP,
+		.sgn_preq = 1,
+		.ratio_preq = 2,
+		.sgn_post1q = 1,
+		.ratio_post1q = 5,
+		.adpt_eq = 41,
+		.amp_red = 7,
+		.ttlcr0 = 0x00000400,
+	},
 };
 
 static void lynx_10g_cdr_lock_check(struct lynx_lane *lane)
@@ -356,6 +381,7 @@ static void lynx_10g_pll_read_configuration(struct lynx_pll *pll)
 	case PLLnCR0_FRATE_5_15625G:
 		/* 10.3125GHz clock net */
 		__set_bit(LANE_MODE_10GBASER, pll->supported);
+		__set_bit(LANE_MODE_10GBASEKR, pll->supported);
 		__set_bit(LANE_MODE_USXGMII, pll->supported);
 		__set_bit(LANE_MODE_10G_QXGMII, pll->supported);
 		break;
@@ -576,6 +602,7 @@ static int ls1046a_serdes1_get_pccr(enum lynx_lane_mode lane_mode, int lane,
 		pccr->shift = QSGMII_CFG(B);
 		break;
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		switch (lane) {
 		case 2:
 			pccr->shift = XFI_CFG(A);
@@ -609,6 +636,7 @@ static int ls1046a_serdes1_get_pcvt_offset(int lane, enum lynx_lane_mode mode)
 
 		return QSGMIIaCR0(B);
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		switch (lane) {
 		case 2:
 			return XFIaCR0(A);
@@ -702,6 +730,7 @@ static int ls1088a_serdes1_get_pccr(enum lynx_lane_mode lane_mode, int lane,
 		pccr->width = 3;
 		break;
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		switch (lane) {
 		case 2:
 			pccr->shift = XFI_CFG(A);
@@ -739,6 +768,7 @@ static int ls1088a_serdes1_get_pcvt_offset(int lane, enum lynx_lane_mode mode)
 			return -EINVAL;
 		}
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		switch (lane) {
 		case 2:
 			return XFIaCR0(A);
@@ -798,6 +828,7 @@ static int ls2088a_serdes1_get_pccr(enum lynx_lane_mode lane_mode, int lane,
 		pccr->width = 3;
 		break;
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		pccr->offset = PCCRB;
 		pccr->width = 3;
 		pccr->shift = XFI_CFG(lane);
@@ -833,6 +864,7 @@ static int ls2088a_serdes1_get_pcvt_offset(int lane, enum lynx_lane_mode mode)
 			return -EINVAL;
 		}
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		return XFIaCR0(lane);
 	default:
 		return -EINVAL;
@@ -984,6 +1016,7 @@ static void lynx_10g_lane_set_nrate(struct lynx_lane *lane,
 	case PLLnCR0_FRATE_5_15625G:
 		switch (mode) {
 		case LANE_MODE_10GBASER:
+		case LANE_MODE_10GBASEKR:
 		case LANE_MODE_USXGMII:
 		case LANE_MODE_10G_QXGMII:
 			nrate = RAT_SEL_DOUBLE;
@@ -1191,6 +1224,7 @@ static int lynx_10g_lane_enable_pcvt(struct lynx_lane *lane,
 		val |= FIELD_PREP(PCCR9_QXGMIIa_CFG, 1);
 		break;
 	case LANE_MODE_10GBASER:
+	case LANE_MODE_10GBASEKR:
 		val |= FIELD_PREP(PCCRB_XFIa_CFG, 1);
 		break;
 	case LANE_MODE_USXGMII:
