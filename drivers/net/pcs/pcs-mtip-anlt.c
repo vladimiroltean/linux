@@ -75,6 +75,7 @@
 #define MTIP_AN_PAGE_TIMEOUT		HZ
 #define MTIP_TRACE_SIZE			256
 #define MTIP_FAST_POLL_MS		10
+#define MTIP_FAST_POLL_SPAN		(2 * HZ)
 #define MTIP_AN_STUCK_TIMEOUT		(10 * HZ)
 #define MTIP_POLL_INTERVAL		(HZ / 4)
 #define MTIP_RESET_SLEEP_US		100
@@ -938,10 +939,12 @@ static void mtip_anlt_poll(struct work_struct *work)
 
 out_resched:
 	/* Fast while the negotiation runs, so that a page is seen within a few
-	 * ms and not within a quarter of a second */
+	 * ms and not within a quarter of a second, but only for a couple of
+	 * seconds after a restart: without a partner it would run for ever */
 	schedule_delayed_work(&mtip->work,
-			      mtip->complete ? MTIP_POLL_INTERVAL :
-					       mtip->fast_poll);
+			      mtip->complete || time_after(jiffies, mtip->last_restart +
+							   MTIP_FAST_POLL_SPAN) ?
+			      MTIP_POLL_INTERVAL : mtip->fast_poll);
 
 out_unlock:
 	mutex_unlock(&mtip->lock);
