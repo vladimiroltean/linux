@@ -65,6 +65,9 @@ dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-lx2160a-qds.dtb
 fsl-lx2160a-qds-sd1-19-lane-h-1000base-kx-dtbs := fsl-lx2160a-qds.dtb \
 	fsl-lx2160a-qds-sd1-19-lane-h-1000base-kx.dtbo
 dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-lx2160a-qds-sd1-19-lane-h-1000base-kx.dtb
+fsl-lx2160a-qds-sd1-19-lane-h-10gbase-kr-dtbs := fsl-lx2160a-qds.dtb \
+	fsl-lx2160a-qds-sd1-19-lane-h-10gbase-kr.dtbo
+dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-lx2160a-qds-sd1-19-lane-h-10gbase-kr.dtb
 DTC_FLAGS_fsl-lx2160a-rdb := -Wno-interrupt_map
 dtb-$(CONFIG_ARCH_LAYERSCAPE) += fsl-lx2160a-rdb.dtb
 DTC_FLAGS_fsl-lx2162a-clearfog := -Wno-interrupt_map
