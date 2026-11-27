@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Device Tree fragment for LX2160A QDS, SerDes 2 with all lanes in SGMII
+ * (5 GHz PLLs), lane A (DPMAC 11) on a 1000BASE-KX backplane link,
+ * negotiated with Clause 73 by the autonegotiation block of the Lynx PCS of
+ * DPMAC 11. Used for the experiments with a single-technology 1000BASE-KX
+ * link on the LX2160A, which SerDes 1 (protocol 19) cannot do.
+ *
+ * Prototype, not for posting.
+ *
+ * Copyright 2026 NXP
+ */
+
+/dts-v1/;
+/plugin/;
+
+&serdes_2 {
+	status = "okay";
+};
+
+&pcs_mdio11 {
+	status = "okay";
+};
+
+/* Without a compatible string, phylib would take the PCS for a phy_device */
+&pcs11 {
+	compatible = "fsl,lx2160a-lynx-pcs", "fsl,lynx-pcs";
+};
+
+&dpmac11 {
+	phy-mode = "1000base-kx";
+	managed = "in-band-status";
+	phys = <&serdes_2_lane_a>;
+};
