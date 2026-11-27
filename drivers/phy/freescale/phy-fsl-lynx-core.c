@@ -59,6 +59,8 @@ enum lynx_lane_mode phy_interface_to_lane_mode(phy_interface_t intf)
 		return LANE_MODE_USXGMII;
 	case PHY_INTERFACE_MODE_25GBASER:
 		return LANE_MODE_25GBASER;
+	case PHY_INTERFACE_MODE_25GBASEKR:
+		return LANE_MODE_25GBASEKR;
 	default:
 		return LANE_MODE_UNKNOWN;
 	}
