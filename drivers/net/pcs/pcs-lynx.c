@@ -3,6 +3,7 @@
  * Lynx PCS MDIO helpers
  */
 
+#include <linux/debugfs.h>
 #include <linux/mdio.h>
 #include <linux/phylink.h>
 #include <linux/pcs-lynx.h>
@@ -38,7 +39,59 @@ struct lynx_pcs {
 	 */
 	bool lx2160a;
 	bool nonstd_an_regs;
+	struct dentry *dbg;
 };
+
+static struct dentry *lynx_pcs_dbg_root;
+
+/* PROTO: dump of the PCS and AN registers, for the experiments */
+static void lynx_pcs_regs_one(struct seq_file *m, struct mdio_device *mdio,
+			      bool pcs)
+{
+	int reg;
+
+	seq_printf(m, "== addr %d%s\n", mdio->addr, pcs ? " (PCS)" : " (AN/LT)");
+	/* 7.1, 3.1 and C22 1 latch (low or high) and clear on read: they have
+	 * a single reader, so they are not read here.
+	 */
+	for (reg = 0; reg < 0x20; reg++) {
+		if (reg == MDIO_STAT1)
+			continue;
+		seq_printf(m, "MMD7 %02x: %04x\n", reg,
+			   (u16)mdiodev_c45_read(mdio, MDIO_MMD_AN, reg));
+	}
+	if (!pcs)
+		return;
+	for (reg = 0; reg < 4; reg++) {
+		if (reg == MDIO_STAT1)
+			continue;
+		seq_printf(m, "MMD3 %02x: %04x\n", reg,
+			   (u16)mdiodev_c45_read(mdio, MDIO_MMD_PCS, reg));
+	}
+	for (reg = 0x8000; reg < 0x8018; reg++)
+		seq_printf(m, "MMD3 %04x: %04x\n", reg,
+			   (u16)mdiodev_c45_read(mdio, MDIO_MMD_PCS, reg));
+	for (reg = 0; reg < 0x15; reg++) {
+		if (reg == MII_BMSR)
+			continue;
+		seq_printf(m, "C22 %02x: %04x\n", reg,
+			   (u16)mdiodev_read(mdio, reg));
+	}
+}
+
+static int lynx_pcs_regs_show(struct seq_file *m, void *unused)
+{
+	struct lynx_pcs *lynx = m->private;
+
+	seq_printf(m, "nonstd_an_regs %d, an window addr %d\n",
+		   lynx->nonstd_an_regs, lynx->an_mdio->addr);
+	lynx_pcs_regs_one(m, lynx->mdio, true);
+	if (lynx->anlt_mdio)
+		lynx_pcs_regs_one(m, lynx->anlt_mdio, false);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(lynx_pcs_regs);
 
 enum sgmii_speed {
 	SGMII_SPEED_10		= 0,
@@ -513,6 +566,11 @@ static struct phylink_pcs *lynx_pcs_create(struct mdio_device *mdio)
 	for (i = 0; i < ARRAY_SIZE(lynx_interfaces); i++)
 		__set_bit(lynx_interfaces[i], lynx->pcs.supported_interfaces);
 
+	if (!lynx_pcs_dbg_root)
+		lynx_pcs_dbg_root = debugfs_create_dir("lynx-pcs", NULL);
+	lynx->dbg = debugfs_create_dir(dev_name(&mdio->dev), lynx_pcs_dbg_root);
+	debugfs_create_file("regs", 0444, lynx->dbg, lynx, &lynx_pcs_regs_fops);
+
 	return lynx_to_phylink_pcs(lynx);
 }
 
@@ -582,6 +640,7 @@ void lynx_pcs_destroy(struct phylink_pcs *pcs)
 {
 	struct lynx_pcs *lynx = phylink_pcs_to_lynx(pcs);
 
+	debugfs_remove(lynx->dbg);
 	mtip_anlt_destroy(lynx->mtip);
 	mdio_device_put(lynx->mdio);
 	kfree(lynx);

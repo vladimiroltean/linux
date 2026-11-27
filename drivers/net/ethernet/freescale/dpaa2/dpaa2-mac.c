@@ -3,6 +3,7 @@
 
 #include <linux/acpi.h>
 #include <linux/pcs-lynx.h>
+#include <linux/debugfs.h>
 #include <linux/phy/phy.h>
 #include <linux/property.h>
 
@@ -619,6 +620,41 @@ void dpaa2_mac_stop(struct dpaa2_mac *mac)
 }
 EXPORT_SYMBOL_GPL(dpaa2_mac_stop);
 
+/* PROTO: move the SerDes lane by hand, for the experiments. This bypasses
+ * phylink, the PCS, the AN block window and the MC protocol of the DPMAC: only
+ * use it with the interface down, or to look at what a move does to the AN
+ * registers.
+ */
+static ssize_t dpaa2_mac_lane_mode_write(struct file *file,
+					 const char __user *buf, size_t count,
+					 loff_t *ppos)
+{
+	struct dpaa2_mac *mac = file->private_data;
+	char name[32];
+	int i, err;
+
+	if (count >= sizeof(name))
+		return -EINVAL;
+	if (copy_from_user(name, buf, count))
+		return -EFAULT;
+	name[count] = 0;
+	strim(name);
+
+	for (i = 0; i < PHY_INTERFACE_MODE_MAX; i++) {
+		if (strcmp(name, phy_modes(i)))
+			continue;
+		err = phy_set_mode_ext(mac->serdes_phy, PHY_MODE_ETHERNET, i);
+		return err ? err : count;
+	}
+
+	return -EINVAL;
+}
+
+static const struct file_operations dpaa2_mac_lane_mode_fops = {
+	.open = simple_open,
+	.write = dpaa2_mac_lane_mode_write,
+};
+
 int dpaa2_mac_connect(struct dpaa2_mac *mac)
 {
 	struct net_device *net_dev = mac->net_dev;
@@ -712,6 +748,15 @@ int dpaa2_mac_connect(struct dpaa2_mac *mac)
 		goto err_phylink_destroy;
 	}
 
+	if (mac->serdes_phy) {
+		char dname[16];
+
+		snprintf(dname, sizeof(dname), "dpmac%d", mac->attr.id);
+		mac->dbg = debugfs_create_dir(dname, NULL);
+		debugfs_create_file("lane_mode", 0200, mac->dbg, mac,
+				    &dpaa2_mac_lane_mode_fops);
+	}
+
 	return 0;
 
 err_phylink_destroy:
@@ -725,6 +770,9 @@ EXPORT_SYMBOL_GPL(dpaa2_mac_connect);
 
 void dpaa2_mac_disconnect(struct dpaa2_mac *mac)
 {
+	debugfs_remove(mac->dbg);
+	mac->dbg = NULL;
+
 	rtnl_lock();
 	phylink_disconnect_phy(mac->phylink);
 	rtnl_unlock();

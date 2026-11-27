@@ -31,6 +31,7 @@ struct dpaa2_mac {
 	phy_interface_t if_mode;
 	enum dpmac_link_type if_link_type;
 	struct phylink_pcs *pcs;
+	struct dentry *dbg;
 	struct fwnode_handle *fw_node;
 
 	struct phy *serdes_phy;
