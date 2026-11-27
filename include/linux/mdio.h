@@ -606,7 +606,9 @@ static inline void mii_c73_linkmode_to_adv(const unsigned long *adv, u16 *lpa)
 		lpa[1] |= MDIO_AN_C73_1_100GBASE_KR4;
 	if (linkmode_test_bit(ETHTOOL_LINK_MODE_100000baseCR4_Full_BIT, adv))
 		lpa[1] |= MDIO_AN_C73_1_100GBASE_CR4;
-	if (linkmode_test_bit(ETHTOOL_LINK_MODE_25000baseKR_Full_BIT, adv))
+	/* 25GBASE-KR and 25GBASE-CR share the 25GBASE-R ability bit */
+	if (linkmode_test_bit(ETHTOOL_LINK_MODE_25000baseKR_Full_BIT, adv) ||
+	    linkmode_test_bit(ETHTOOL_LINK_MODE_25000baseCR_Full_BIT, adv))
 		lpa[1] |= MDIO_AN_C73_1_25GBASE_R;
 	if (linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseX_Full_BIT, adv))
 		lpa[2] |= MDIO_AN_C73_2_2500BASE_KX;
