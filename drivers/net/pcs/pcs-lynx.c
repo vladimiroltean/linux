@@ -31,6 +31,13 @@ struct lynx_pcs {
 	struct phylink_pcs pcs;
 	struct mdio_device *mdio;
 	struct mtip_anlt *mtip;
+	/* The window of the AN block that the library asked for with
+	 * lynx_pcs_anlt_window(). LX2160A: the AN registers of every technology
+	 * but 1000Base-KX are not where IEEE 802.3 Clause 45 puts them (7.16-7.27,
+	 * see lynx_pcs_anlt_reg()).
+	 */
+	bool lx2160a;
+	bool nonstd_an_regs;
 };
 
 enum sgmii_speed {
@@ -62,6 +69,7 @@ static unsigned int lynx_pcs_inband_caps(struct phylink_pcs *pcs,
 		return LINK_INBAND_ENABLE;
 
 	case PHY_INTERFACE_MODE_1000BASEKX:
+	case PHY_INTERFACE_MODE_10GKR:
 		/* Clause 73 negotiates the medium, there is no MAC-PCS in-band
 		 * exchange to enable or disable.
 		 */
@@ -130,6 +138,7 @@ static void lynx_pcs_get_state(struct phylink_pcs *pcs, unsigned int neg_mode,
 		lynx_pcs_get_state_usxgmii(lynx->mdio, state);
 		break;
 	case PHY_INTERFACE_MODE_10GBASER:
+	case PHY_INTERFACE_MODE_10GKR:
 	case PHY_INTERFACE_MODE_25GBASER:
 		phylink_mii_c45_pcs_get_state(lynx->mdio, state);
 		break;
@@ -293,8 +302,9 @@ static int lynx_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
 		return lynx_pcs_config_usxgmii(lynx->mdio, ifmode, advertising,
 					       neg_mode);
 	case PHY_INTERFACE_MODE_10GBASER:
+	case PHY_INTERFACE_MODE_10GKR:
 	case PHY_INTERFACE_MODE_25GBASER:
-		/* Nothing to do here for 10GBASER and 25GBASER */
+		/* Nothing to do here for 10GBASER, 10GKR and 25GBASER */
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -386,6 +396,7 @@ static const phy_interface_t lynx_interfaces[] = {
 	PHY_INTERFACE_MODE_1000BASEKX,
 	PHY_INTERFACE_MODE_2500BASEX,
 	PHY_INTERFACE_MODE_10GBASER,
+	PHY_INTERFACE_MODE_10GKR,
 	PHY_INTERFACE_MODE_25GBASER,
 	PHY_INTERFACE_MODE_USXGMII,
 	PHY_INTERFACE_MODE_10G_QXGMII,
@@ -395,28 +406,75 @@ static const phy_interface_t lynx_interfaces[] = {
  * MMD, once the lane is in 1000Base-KX. Its registers are not accessed before
  * phylink configures the link.
  */
+/* The library numbers the registers as Clause 45 does. On LX2160A, the block
+ * of every technology but 1000Base-KX has its advertisement, link partner
+ * ability and link partner next page registers at 7.2-7.4, 7.5-7.7 and
+ * 7.12-7.14 instead of 7.16-7.18, 7.19-7.21 and 7.25-7.27. 7.0 and 7.1 are the
+ * same. This is an NXP SoC property that the PCS driver, which knows the SoC
+ * and the configured interface, hides from the library.
+ */
+static int lynx_pcs_anlt_reg(struct lynx_pcs *lynx, int reg)
+{
+	if (!lynx->nonstd_an_regs)
+		return reg;
+
+	if (reg >= MDIO_AN_ADVERTISE && reg < MDIO_AN_ADVERTISE + 3)
+		return 2 + reg - MDIO_AN_ADVERTISE;
+	if (reg >= MDIO_AN_LPA && reg < MDIO_AN_LPA + 3)
+		return 5 + reg - MDIO_AN_LPA;
+	if (reg >= 25 && reg < 28)
+		return 12 + reg - 25;
+
+	return reg;
+}
+
 static int lynx_pcs_anlt_read(void *ctx, int reg)
 {
 	struct lynx_pcs *lynx = ctx;
 
-	return mdiodev_c45_read(lynx->mdio, MDIO_MMD_AN, reg);
+	return mdiodev_c45_read(lynx->mdio, MDIO_MMD_AN,
+				lynx_pcs_anlt_reg(lynx, reg));
 }
 
 static int lynx_pcs_anlt_write(void *ctx, int reg, u16 val)
 {
 	struct lynx_pcs *lynx = ctx;
 
-	return mdiodev_c45_write(lynx->mdio, MDIO_MMD_AN, reg, val);
+	return mdiodev_c45_write(lynx->mdio, MDIO_MMD_AN,
+				 lynx_pcs_anlt_reg(lynx, reg), val);
 }
 
 static int lynx_pcs_anlt_modify(void *ctx, int reg, u16 mask, u16 val)
 {
 	struct lynx_pcs *lynx = ctx;
 
-	return mdiodev_c45_modify(lynx->mdio, MDIO_MMD_AN, reg, mask, val);
+	return mdiodev_c45_modify(lynx->mdio, MDIO_MMD_AN,
+				  lynx_pcs_anlt_reg(lynx, reg), mask, val);
+}
+
+/* The library asks for the window of the technology it is about to run, at
+ * anlt_config() and after every lane move. One window per technology: only
+ * the register map differs for now (the mdio_device and the MMD are the PCS's
+ * own at 1G and 10G).
+ */
+static int lynx_pcs_anlt_window(void *ctx, phy_interface_t interface)
+{
+	struct lynx_pcs *lynx = ctx;
+
+	switch (interface) {
+	case PHY_INTERFACE_MODE_1000BASEKX:
+		lynx->nonstd_an_regs = false;
+		return 0;
+	case PHY_INTERFACE_MODE_10GKR:
+		lynx->nonstd_an_regs = lynx->lx2160a;
+		return 0;
+	default:
+		return -EOPNOTSUPP;
+	}
 }
 
 static const struct mtip_anlt_access lynx_pcs_anlt_access = {
+	.window = lynx_pcs_anlt_window,
 	.read = lynx_pcs_anlt_read,
 	.write = lynx_pcs_anlt_write,
 	.modify = lynx_pcs_anlt_modify,
@@ -504,6 +562,9 @@ struct phylink_pcs *lynx_pcs_create_fwnode(struct fwnode_handle *node)
 		return ERR_PTR(-EPROBE_DEFER);
 
 	pcs = lynx_pcs_create(mdio);
+	if (!IS_ERR(pcs))
+		phylink_pcs_to_lynx(pcs)->lx2160a =
+			fwnode_device_is_compatible(node, "fsl,lx2160a-lynx-pcs");
 
 	/* lynx_create() has taken a refcount on the mdiodev if it was
 	 * successful. If lynx_create() fails, this will free the mdio
