@@ -275,6 +275,7 @@ static enum dpmac_eth_if dpmac_eth_if_mode(phy_interface_t if_mode)
 	case PHY_INTERFACE_MODE_SGMII:
 		return DPMAC_ETH_IF_SGMII;
 	case PHY_INTERFACE_MODE_10GBASER:
+	case PHY_INTERFACE_MODE_10GKR:
 		return DPMAC_ETH_IF_XFI;
 	case PHY_INTERFACE_MODE_1000BASEX:
 	case PHY_INTERFACE_MODE_1000BASEKX:
@@ -498,6 +499,14 @@ static void dpaa2_pcs_destroy(struct dpaa2_mac *mac)
  * the firmware node, a PCS with such a block, and a SerDes lane that can be
  * put in the mode.
  */
+static bool dpaa2_mac_wants_inband(struct fwnode_handle *dpmac_node)
+{
+	const char *managed;
+
+	return !fwnode_property_read_string(dpmac_node, "managed", &managed) &&
+	       !strcmp(managed, "in-band-status");
+}
+
 static int dpaa2_mac_anlt_setup(struct dpaa2_mac *mac,
 				struct fwnode_handle *dpmac_node)
 {
@@ -508,7 +517,8 @@ static int dpaa2_mac_anlt_setup(struct dpaa2_mac *mac,
 	if (fwnode_property_read_string(dpmac_node, "managed", &managed) ||
 	    strcmp(managed, "in-band-status")) {
 		netdev_err(mac->net_dev,
-			   "1000base-kx requires managed = \"in-band-status\"\n");
+			   "%s requires managed = \"in-band-status\"\n",
+			   phy_modes(mac->if_mode));
 		return -EINVAL;
 	}
 
@@ -516,16 +526,17 @@ static int dpaa2_mac_anlt_setup(struct dpaa2_mac *mac,
 		anlt = lynx_pcs_to_anlt(mac->pcs);
 	if (!anlt || !mac->serdes_phy) {
 		netdev_err(mac->net_dev,
-			   "1000base-kx requires a PCS with autonegotiation and a SerDes lane\n");
+			   "%s requires a PCS with autonegotiation and a SerDes lane\n",
+			   phy_modes(mac->if_mode));
 		return -EINVAL;
 	}
 
-	err = phy_validate(mac->serdes_phy, PHY_MODE_ETHERNET,
-			   PHY_INTERFACE_MODE_1000BASEKX, NULL);
+	err = phy_validate(mac->serdes_phy, PHY_MODE_ETHERNET, mac->if_mode,
+			   NULL);
 	if (err) {
 		netdev_err(mac->net_dev,
-			   "SerDes lane does not support 1000base-kx: %pe\n",
-			   ERR_PTR(err));
+			   "SerDes lane does not support %s: %pe\n",
+			   phy_modes(mac->if_mode), ERR_PTR(err));
 		return err;
 	}
 
@@ -569,11 +580,13 @@ static void dpaa2_mac_set_supported_interfaces(struct dpaa2_mac *mac)
 		if (intf == PHY_INTERFACE_MODE_NA)
 			continue;
 
-		/* 1000base-kx is only for the DPMACs that opted in with it in
-		 * the firmware node, and have a Clause 73 block to negotiate it
+		/* The Clause 73 interfaces are only for the DPMACs that opted
+		 * in with one of them in the firmware node, and have a block
+		 * to negotiate them
 		 */
-		if (intf == PHY_INTERFACE_MODE_1000BASEKX &&
-		    intf != mac->if_mode)
+		if ((intf == PHY_INTERFACE_MODE_1000BASEKX ||
+		     intf == PHY_INTERFACE_MODE_10GKR) &&
+		    !mac->phylink_config.anlt)
 			continue;
 
 		err = phy_validate(mac->serdes_phy, PHY_MODE_ETHERNET, intf, NULL);
@@ -669,7 +682,12 @@ int dpaa2_mac_connect(struct dpaa2_mac *mac)
 		MAC_10FD | MAC_100FD | MAC_1000FD | MAC_2500FD | MAC_5000FD |
 		MAC_10000FD | MAC_25000FD;
 
-	if (mac->if_mode == PHY_INTERFACE_MODE_1000BASEKX) {
+	/* 1000base-kx always runs Clause 73. 10gbase-kr keeps its meaning
+	 * without in-band status, and runs it with.
+	 */
+	if (mac->if_mode == PHY_INTERFACE_MODE_1000BASEKX ||
+	    (mac->if_mode == PHY_INTERFACE_MODE_10GKR &&
+	     dpaa2_mac_wants_inband(dpmac_node))) {
 		err = dpaa2_mac_anlt_setup(mac, dpmac_node);
 		if (err)
 			goto err_pcs_destroy;
