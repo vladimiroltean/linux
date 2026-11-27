@@ -10,6 +10,37 @@
 struct device;
 struct mtip_anlt;
 struct phylink_anlt;
+struct seq_file;
+
+/* PROTO: events of the trace ring of the block, for the experiments. The
+ * argument is explained next to each event.
+ */
+enum mtip_anlt_event {
+	MTIP_EV_RESTART_OURS,	/* we restarted the negotiation */
+	MTIP_EV_BLOCK_RESTART,	/* the block (or the partner) restarted it */
+	MTIP_EV_PAGE,		/* partner base page seen (T0), arg: word 1 */
+	MTIP_EV_MOVE_START,	/* arg: target interface */
+	MTIP_EV_MOVE_MC,	/* MAC: dpmac_set_protocol() done, arg: error */
+	MTIP_EV_MOVE_LANE,	/* MAC: phy_set_mode_ext() done, arg: error */
+	MTIP_EV_MOVE_PCS,	/* provider: PCS configured for the move */
+	MTIP_EV_MOVE_END,	/* arg: error */
+	MTIP_EV_REVALIDATE,	/* arg: 1 block was reset, 2 advertisement lost */
+	MTIP_EV_LINK_UP,	/* phylink: pcs_link_up() */
+	MTIP_EV_MAC_CONFIG,	/* MAC: mac_config() entered, arg: interface */
+	MTIP_EV_MAC_CONFIG_END,	/* MAC: mac_config() done */
+	MTIP_EV_LINK_DOWN_REPORTED, /* phylink_anlt_change(down) */
+	MTIP_EV_CATCHUP,	/* B: phylink told the new interface, arg: it */
+	MTIP_EV_MAX,
+};
+
+/* PROTO: who moves the SerDes lane when the negotiation resolves to another
+ * technology than the one the lane runs.
+ */
+enum mtip_anlt_move_mode {
+	MTIP_MOVE_OFF,	/* nobody: the link stays down until the partner agrees */
+	MTIP_MOVE_A,	/* phylink, with a major configuration */
+	MTIP_MOVE_B,	/* the PCS driver, through the move() method */
+};
 
 /**
  * struct mtip_anlt_access - access to the registers of the AN block
@@ -36,6 +67,7 @@ struct mtip_anlt_access {
 	int (*write)(void *ctx, int reg, u16 val);
 	int (*modify)(void *ctx, int reg, u16 mask, u16 set);
 	int (*window)(void *ctx, phy_interface_t interface);
+	int (*move)(void *ctx, phy_interface_t interface);
 };
 
 struct mtip_anlt *mtip_anlt_create(struct device *dev,
@@ -43,5 +75,10 @@ struct mtip_anlt *mtip_anlt_create(struct device *dev,
 				   void *ctx);
 void mtip_anlt_destroy(struct mtip_anlt *mtip);
 struct phylink_anlt *mtip_anlt_to_phylink(struct mtip_anlt *mtip);
+void mtip_anlt_trace(struct mtip_anlt *mtip, enum mtip_anlt_event ev, u32 arg);
+void mtip_anlt_trace_show(struct mtip_anlt *mtip, struct seq_file *m);
+int mtip_anlt_set_move_mode(struct mtip_anlt *mtip,
+			    enum mtip_anlt_move_mode mode);
+enum mtip_anlt_move_mode mtip_anlt_get_move_mode(struct mtip_anlt *mtip);
 
 #endif /* __LINUX_PCS_MTIP_ANLT_H */

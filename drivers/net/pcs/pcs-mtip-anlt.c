@@ -37,6 +37,7 @@
 #include <linux/export.h>
 #include <linux/iopoll.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/linkmode.h>
 #include <linux/mdio.h>
 #include <linux/mii.h>
@@ -46,6 +47,7 @@
 #include <linux/phy.h>
 #include <linux/phylink.h>
 #include <linux/random.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/workqueue.h>
 
@@ -71,10 +73,18 @@
  * LS2088A against two kinds of partner), so a second is generous.
  */
 #define MTIP_AN_PAGE_TIMEOUT		HZ
+#define MTIP_TRACE_SIZE			256
+#define MTIP_FAST_POLL_MS		10
 #define MTIP_AN_STUCK_TIMEOUT		(10 * HZ)
 #define MTIP_POLL_INTERVAL		(HZ / 4)
 #define MTIP_RESET_SLEEP_US		100
 #define MTIP_RESET_TIMEOUT_US		100000
+
+struct mtip_trace {
+	u64 ns;
+	u16 ev;
+	u32 arg;
+};
 
 /**
  * struct mtip_anlt - one autonegotiation block
@@ -107,6 +117,12 @@
  * @pcs_dropped: the PCS link dropped after it was up: restart from the work
  * @timeout_logged: AN has not completed in time after a page, and we said so
  * @xnp_logged: the first Next Page of the partner was logged
+ * @trace: ring of timestamped events (PROTO, for the experiments)
+ * @trace_head: index of the last event written to @trace
+ * @fast_poll: poll period while the negotiation runs, in jiffies (PROTO)
+ * @our_restarts: negotiations that we restarted (PROTO)
+ * @block_restarts: negotiations that the block or the partner restarted (PROTO)
+ * @move_mode: who moves the lane when another technology is resolved (PROTO)
  */
 struct mtip_anlt {
 	struct phylink_anlt anlt;
@@ -132,6 +148,13 @@ struct mtip_anlt {
 	bool pcs_dropped;
 	bool timeout_logged;
 	bool xnp_logged;
+	/* PROTO, for the experiments */
+	struct mtip_trace trace[MTIP_TRACE_SIZE];
+	atomic_t trace_head;
+	unsigned long fast_poll;	/* jiffies, while the negotiation runs */
+	unsigned int our_restarts;
+	unsigned int block_restarts;
+	enum mtip_anlt_move_mode move_mode;
 };
 
 static struct mtip_anlt *to_mtip_anlt(struct phylink_anlt *anlt)
@@ -182,6 +205,80 @@ static int mtip_anlt_write_words(struct mtip_anlt *mtip, int reg,
 
 	return 0;
 }
+
+void mtip_anlt_trace(struct mtip_anlt *mtip, enum mtip_anlt_event ev, u32 arg)
+{
+	unsigned int i = atomic_inc_return(&mtip->trace_head) % MTIP_TRACE_SIZE;
+
+	mtip->trace[i].ns = ktime_get_ns();
+	mtip->trace[i].ev = ev;
+	mtip->trace[i].arg = arg;
+}
+EXPORT_SYMBOL_GPL(mtip_anlt_trace);
+
+static const char * const mtip_ev_names[MTIP_EV_MAX] = {
+	[MTIP_EV_RESTART_OURS] = "restart-ours",
+	[MTIP_EV_BLOCK_RESTART] = "restart-block",
+	[MTIP_EV_PAGE] = "page-received",
+	[MTIP_EV_MOVE_START] = "move-start",
+	[MTIP_EV_MOVE_MC] = "move-mc-protocol",
+	[MTIP_EV_MOVE_LANE] = "move-lane",
+	[MTIP_EV_MOVE_PCS] = "move-pcs",
+	[MTIP_EV_MOVE_END] = "move-end",
+	[MTIP_EV_REVALIDATE] = "revalidate",
+	[MTIP_EV_LINK_UP] = "link-up",
+	[MTIP_EV_MAC_CONFIG] = "mac-config",
+	[MTIP_EV_MAC_CONFIG_END] = "mac-config-end",
+	[MTIP_EV_LINK_DOWN_REPORTED] = "link-down-reported",
+};
+
+/* The ring, oldest first, as microseconds since the first entry. The ring is
+ * only read while the link is idle, so it is not locked.
+ */
+void mtip_anlt_trace_show(struct mtip_anlt *mtip, struct seq_file *m)
+{
+	unsigned int head = atomic_read(&mtip->trace_head);
+	unsigned int i, n = min_t(unsigned int, head, MTIP_TRACE_SIZE);
+	u64 t0 = 0;
+
+	seq_printf(m, "move_mode %d fast_poll_ms %u our_restarts %u block_restarts %u\n",
+		   mtip_anlt_get_move_mode(mtip),
+		   jiffies_to_msecs(mtip->fast_poll), mtip->our_restarts,
+		   mtip->block_restarts);
+	for (i = 0; i < n; i++) {
+		struct mtip_trace *t =
+			&mtip->trace[(head - n + 1 + i) % MTIP_TRACE_SIZE];
+
+		if (!i)
+			t0 = t->ns;
+		seq_printf(m, "%9llu us  %-20s %x\n", div_u64(t->ns - t0, 1000),
+			   t->ev < MTIP_EV_MAX && mtip_ev_names[t->ev] ?
+			   mtip_ev_names[t->ev] : "?", t->arg);
+	}
+}
+EXPORT_SYMBOL_GPL(mtip_anlt_trace_show);
+
+enum mtip_anlt_move_mode mtip_anlt_get_move_mode(struct mtip_anlt *mtip)
+{
+	return mtip->move_mode;
+}
+EXPORT_SYMBOL_GPL(mtip_anlt_get_move_mode);
+
+/* Only with the link down, i.e. while the negotiation does not run */
+int mtip_anlt_set_move_mode(struct mtip_anlt *mtip, enum mtip_anlt_move_mode mode)
+{
+	int err = 0;
+
+	mutex_lock(&mtip->lock);
+	if (mtip->an_enabled)
+		err = -EBUSY;
+	else
+		mtip->move_mode = mode;
+	mutex_unlock(&mtip->lock);
+
+	return err;
+}
+EXPORT_SYMBOL_GPL(mtip_anlt_set_move_mode);
 
 static void mtip_anlt_reset_cache(struct mtip_anlt *mtip)
 {
@@ -311,6 +408,8 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 		return err;
 
 	mtip->last_restart = jiffies;
+	mtip->our_restarts++;
+	mtip_anlt_trace(mtip, MTIP_EV_RESTART_OURS, 0);
 	mod_delayed_work(system_percpu_wq, &mtip->work, 0);
 
 	/* The link is lost from here until the new negotiation completes, and
@@ -318,8 +417,10 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 	 * reports a change against the state cleared above, so it would not
 	 * report the link drop before the negotiation completes again.
 	 */
-	if (link_may_be_up)
+	if (link_may_be_up) {
+		mtip_anlt_trace(mtip, MTIP_EV_LINK_DOWN_REPORTED, 0);
 		phylink_anlt_change(&mtip->anlt, false);
+	}
 
 	return 0;
 }
@@ -508,6 +609,7 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 			memcpy(mtip->lpa, lpa, sizeof(lpa));
 			mtip->lpa_valid = true;
 			changed = true;
+			mtip_anlt_trace(mtip, MTIP_EV_PAGE, lpa[1]);
 		}
 
 		mtip->lp_np = !!(lpa[0] & MDIO_AN_C73_0_NP);
@@ -557,6 +659,11 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 			 jiffies_to_msecs(jiffies - mtip->last_restart),
 			 mtip->lp_np, stat, mtip->lpa[2], mtip->lpa[1],
 			 mtip->lpa[0]);
+	}
+
+	if (mtip->complete && !complete) {
+		mtip->block_restarts++;
+		mtip_anlt_trace(mtip, MTIP_EV_BLOCK_RESTART, stat);
 	}
 
 	if (mtip->up != up || mtip->complete != complete ||
@@ -652,7 +759,11 @@ static void mtip_anlt_poll(struct work_struct *work)
 		phylink_anlt_change(&mtip->anlt, mtip->up);
 
 out_resched:
-	schedule_delayed_work(&mtip->work, MTIP_POLL_INTERVAL);
+	/* Fast while the negotiation runs, so that a page is seen within a few
+	 * ms and not within a quarter of a second */
+	schedule_delayed_work(&mtip->work,
+			      mtip->complete ? MTIP_POLL_INTERVAL :
+					       mtip->fast_poll);
 
 out_unlock:
 	mutex_unlock(&mtip->lock);
@@ -832,6 +943,7 @@ struct mtip_anlt *mtip_anlt_create(struct device *dev,
 	mtip->ctx = ctx;
 	mutex_init(&mtip->lock);
 	INIT_DELAYED_WORK(&mtip->work, mtip_anlt_poll);
+	mtip->fast_poll = max(1UL, msecs_to_jiffies(MTIP_FAST_POLL_MS));
 	disable_delayed_work(&mtip->work);
 	mtip->work_off = true;
 
