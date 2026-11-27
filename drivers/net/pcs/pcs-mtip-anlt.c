@@ -210,6 +210,7 @@ static void mtip_anlt_base_page(const unsigned long *advertising, u16 *words)
 
 	for_each_set_bit(bit, advertising, __ETHTOOL_LINK_MODE_MASK_NBITS) {
 		if (bit == ETHTOOL_LINK_MODE_1000baseKX_Full_BIT ||
+		    bit == ETHTOOL_LINK_MODE_10000baseKR_Full_BIT ||
 		    bit == ETHTOOL_LINK_MODE_Pause_BIT ||
 		    bit == ETHTOOL_LINK_MODE_Asym_Pause_BIT)
 			linkmode_set_bit(bit, modes);
@@ -326,10 +327,12 @@ static void mtip_anlt_get_caps(struct phylink_anlt *anlt,
 			       unsigned long *linkmodes)
 {
 	__set_bit(PHY_INTERFACE_MODE_1000BASEKX, interfaces);
+	__set_bit(PHY_INTERFACE_MODE_10GKR, interfaces);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Pause_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Asym_Pause_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT, linkmodes);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, linkmodes);
 }
 
 /* Autoneg off: the block is stopped, and the link is then whatever the PCS
@@ -362,10 +365,17 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 	u16 adv[MTIP_NUM_PAGE_WORDS];
 	int err;
 
-	if (interface != PHY_INTERFACE_MODE_1000BASEKX)
+	if (interface != PHY_INTERFACE_MODE_1000BASEKX &&
+	    interface != PHY_INTERFACE_MODE_10GKR)
 		return -EINVAL;
 
 	mutex_lock(&mtip->lock);
+
+	if (mtip->access->window) {
+		err = mtip->access->window(mtip->ctx, interface);
+		if (err)
+			goto out_unlock;
+	}
 
 	if (!linkmode_test_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, advertising)) {
 		err = mtip_anlt_config_forced(mtip);
@@ -431,6 +441,31 @@ static void mtip_anlt_restart(struct phylink_anlt *anlt)
 	}
 
 	mutex_unlock(&mtip->lock);
+}
+
+/* The highest common technology of what we advertise and what the partner
+ * does, as an interface: 10GBASE-KR before 1000Base-KX (Table 73-5 priority).
+ * PHY_INTERFACE_MODE_NA if there is none, or no partner page yet.
+ */
+static phy_interface_t mtip_anlt_hcd(struct mtip_anlt *mtip)
+{
+	__ETHTOOL_DECLARE_LINK_MODE_MASK(ours) = {};
+	__ETHTOOL_DECLARE_LINK_MODE_MASK(theirs) = {};
+
+	if (!mtip->lpa_valid || !mtip->adv_valid)
+		return PHY_INTERFACE_MODE_NA;
+
+	mii_c73_mod_linkmode(ours, mtip->adv);
+	mii_c73_mod_linkmode(theirs, mtip->lpa);
+
+	if (linkmode_test_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, ours) &&
+	    linkmode_test_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, theirs))
+		return PHY_INTERFACE_MODE_10GKR;
+	if (linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT, ours) &&
+	    linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT, theirs))
+		return PHY_INTERFACE_MODE_1000BASEKX;
+
+	return PHY_INTERFACE_MODE_NA;
 }
 
 /* Called from the work, with the lock held. Digests AN_STAT, and the base
@@ -528,11 +563,7 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 	 * clears the state they depend on.
 	 */
 	if (mtip->an_enabled && complete && mtip->lpa_valid) {
-		__ETHTOOL_DECLARE_LINK_MODE_MASK(lp_modes) = {};
-
-		mii_c73_mod_linkmode(lp_modes, mtip->lpa);
-		restart = !linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT,
-					     lp_modes) &&
+		restart = mtip_anlt_hcd(mtip) == PHY_INTERFACE_MODE_NA &&
 			  time_after(jiffies,
 				     mtip->last_restart + MTIP_AN_PAGE_TIMEOUT);
 	} else if (mtip->an_enabled && complete && !mtip->lpa_valid && !pardet) {
@@ -639,7 +670,8 @@ static void mtip_anlt_get_state(struct phylink_anlt *anlt,
 	if (!mtip->configured)
 		goto out_unlock;
 
-	state->speed = SPEED_1000;
+	state->speed = state->interface == PHY_INTERFACE_MODE_10GKR ?
+		       SPEED_10000 : SPEED_1000;
 	state->duplex = DUPLEX_FULL;
 
 	if (!mtip->an_enabled)
@@ -671,11 +703,19 @@ static void mtip_anlt_get_state(struct phylink_anlt *anlt,
 	mii_c73_mod_linkmode(state->lp_advertising, mtip->lpa);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, state->lp_advertising);
 
-	/* No 1000Base-KX in common, whatever the block says */
+	/* No technology in common, whatever the block says */
+	linkmode_zero(kx);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT, kx);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, kx);
 	linkmode_and(kx, kx, state->advertising);
 	linkmode_and(kx, kx, state->lp_advertising);
 	if (linkmode_empty(kx))
+		state->link = false;
+
+	/* The negotiation resolved to another technology than the one that
+	 * the lane runs: the link is not up until the lane has followed.
+	 */
+	if (mtip_anlt_hcd(mtip) != state->interface)
 		state->link = false;
 
 	state->pause = MLO_PAUSE_NONE;
