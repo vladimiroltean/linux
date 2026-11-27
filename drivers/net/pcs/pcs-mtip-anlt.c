@@ -1245,6 +1245,12 @@ static void mtip_anlt_get_state(struct phylink_anlt *anlt,
 	}
 	state->duplex = DUPLEX_FULL;
 
+	/* Forced entry: the poll does not read the status, so the link that
+	 * the PCS reported is what tells the poll that the window succeeded
+	 */
+	if (mtip->forced_hw && state->link)
+		mtip->up = true;
+
 	if (!mtip->an_enabled || mtip->forced_hw)
 		goto out_unlock;
 
