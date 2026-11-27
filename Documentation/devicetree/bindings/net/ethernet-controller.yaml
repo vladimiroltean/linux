@@ -79,6 +79,7 @@ properties:
       - usxgmii
       - 10gbase-r
       - 25gbase-r
+      - 25gbase-kr
       - 10g-qxgmii
 
   phy-mode:
