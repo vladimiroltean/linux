@@ -1003,8 +1003,12 @@ static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 		mtip_anlt_reset_cache(mtip);
 		mtip->forced_hw = true;
 		mtip->forced_until = jiffies + 2 * HZ;
-		/* No restart here, but the partner is about to answer: poll fast */
+		/* No restart here, but the partner is about to answer: poll
+		 * fast, and now: the work may be waiting for the slow period
+		 * that it was scheduled with when the block reported its link
+		 */
 		mtip->last_restart = jiffies;
+		mod_delayed_work(system_percpu_wq, &mtip->work, mtip->fast_poll);
 		return 0;
 	}
 
