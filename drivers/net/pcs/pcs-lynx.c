@@ -55,7 +55,7 @@ static struct dentry *lynx_pcs_dbg_root;
 
 /* PROTO: dump of the PCS and AN registers, for the experiments */
 static void lynx_pcs_regs_one(struct seq_file *m, struct mdio_device *mdio,
-			      bool pcs)
+			      bool pcs, bool nonstd)
 {
 	int reg;
 
@@ -64,7 +64,8 @@ static void lynx_pcs_regs_one(struct seq_file *m, struct mdio_device *mdio,
 	 * a single reader, so they are not read here.
 	 */
 	for (reg = 0; reg < 0x20; reg++) {
-		if (reg == MDIO_STAT1)
+		/* 7.48 (15 in the LX2160A map) may be clear on read as well */
+		if (reg == MDIO_STAT1 || (nonstd && reg == 15))
 			continue;
 		seq_printf(m, "MMD7 %02x: %04x\n", reg,
 			   (u16)mdiodev_c45_read(mdio, MDIO_MMD_AN, reg));
@@ -94,9 +95,9 @@ static int lynx_pcs_regs_show(struct seq_file *m, void *unused)
 
 	seq_printf(m, "nonstd_an_regs %d, an window addr %d\n",
 		   lynx->nonstd_an_regs, lynx->an_mdio->addr);
-	lynx_pcs_regs_one(m, lynx->mdio, true);
+	lynx_pcs_regs_one(m, lynx->mdio, true, lynx->nonstd_an_regs);
 	if (lynx->anlt_mdio)
-		lynx_pcs_regs_one(m, lynx->anlt_mdio, false);
+		lynx_pcs_regs_one(m, lynx->anlt_mdio, false, lynx->nonstd_an_regs);
 
 	return 0;
 }
@@ -140,6 +141,31 @@ static ssize_t lynx_pcs_move_mode_write(struct file *file,
 
 	return err ? err : count;
 }
+
+static ssize_t lynx_pcs_opts_write(struct file *file, const char __user *buf,
+				   size_t count, loff_t *ppos)
+{
+	struct lynx_pcs *lynx = file->private_data;
+	char s[48];
+	int err;
+
+	if (count >= sizeof(s))
+		return -EINVAL;
+	if (copy_from_user(s, buf, count))
+		return -EFAULT;
+	s[count] = 0;
+
+	/* "trigger=bp|page restart=always|auto" */
+	err = mtip_anlt_set_opts(lynx->mtip, !!strstr(s, "trigger=bp"),
+				 !!strstr(s, "restart=always"));
+
+	return err ? err : count;
+}
+
+static const struct file_operations lynx_pcs_opts_fops = {
+	.open = simple_open,
+	.write = lynx_pcs_opts_write,
+};
 
 static const struct file_operations lynx_pcs_move_mode_fops = {
 	.open = simple_open,
@@ -536,6 +562,8 @@ static int lynx_pcs_anlt_reg(struct lynx_pcs *lynx, int reg)
 		return 5 + reg - MDIO_AN_LPA;
 	if (reg >= 25 && reg < 28)
 		return 12 + reg - 25;
+	if (reg == 48)
+		return 15;
 
 	return reg;
 }
@@ -687,6 +715,7 @@ static struct phylink_pcs *lynx_pcs_create(struct mdio_device *mdio)
 	lynx->dbg = debugfs_create_dir(dev_name(&mdio->dev), lynx_pcs_dbg_root);
 	debugfs_create_file("regs", 0444, lynx->dbg, lynx, &lynx_pcs_regs_fops);
 	debugfs_create_file("trace", 0444, lynx->dbg, lynx, &lynx_pcs_trace_fops);
+	debugfs_create_file("opts", 0200, lynx->dbg, lynx, &lynx_pcs_opts_fops);
 	debugfs_create_file("move_mode", 0200, lynx->dbg, lynx,
 			    &lynx_pcs_move_mode_fops);
 

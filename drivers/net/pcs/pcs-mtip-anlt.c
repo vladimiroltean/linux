@@ -58,6 +58,11 @@
 #define MTIP_AN_LPA			MDIO_AN_LPA		/* 7.19-21 */
 #define MTIP_AN_LP_XNP			25			/* 7.25-27 */
 
+#define MTIP_AN_BP_STAT			48	/* 7.48, Backplane Ethernet status */
+#define MTIP_BP_STAT_1GKX		BIT(1)
+#define MTIP_BP_STAT_10GKR		BIT(3)
+#define MTIP_BP_STAT_25GKR		BIT(13)
+
 #define MTIP_AN_STAT_PDFAULT		BIT(9)	/* 7.1.9, latched high */
 
 #define MTIP_NUM_PAGE_WORDS		3
@@ -131,6 +136,12 @@ struct mtip_trace {
  * @in_move: a move is in progress
  * @cfg_iface: the interface that phylink configured, by the last anlt_config()
  * @requested: the interface asked of phylink by variant A', so that it is asked once
+ * @bp_stat: last value of 7.48, the technology the block says it negotiated
+ * @trigger_bp: move only when 7.48 names the target technology (AN GOOD CHECK)
+ * @restart_always: restart the negotiation after every move
+ * @bp_zero_seen: 7.48 was read with no technology bit since the last restart
+ * @trigger_wait: the target is known, 7.48 does not name it yet
+ * @moved_at: when the lane was last moved, for the liveness rule
  * @catchup_done: variant B told phylink about the interface of the lane (once
  *	per negotiation, whatever phylink does with it)
  */
@@ -172,6 +183,12 @@ struct mtip_anlt {
 	phy_interface_t cfg_iface;
 	phy_interface_t requested;
 	bool catchup_done;
+	u16 bp_stat;
+	bool trigger_bp;
+	bool restart_always;
+	bool trigger_wait;
+	bool bp_zero_seen;
+	unsigned long moved_at;
 };
 
 static struct mtip_anlt *to_mtip_anlt(struct phylink_anlt *anlt)
@@ -248,6 +265,8 @@ static const char * const mtip_ev_names[MTIP_EV_MAX] = {
 	[MTIP_EV_MAC_CONFIG_END] = "mac-config-end",
 	[MTIP_EV_LINK_DOWN_REPORTED] = "link-down-reported",
 	[MTIP_EV_CATCHUP] = "catchup-major-config",
+	[MTIP_EV_BPSTAT] = "bp-status-7.48",
+	[MTIP_EV_LIVENESS] = "liveness-back-to-rest",
 };
 
 /* The ring, oldest first, as microseconds since the first entry. The ring is
@@ -275,6 +294,32 @@ void mtip_anlt_trace_show(struct mtip_anlt *mtip, struct seq_file *m)
 	}
 }
 EXPORT_SYMBOL_GPL(mtip_anlt_trace_show);
+
+static u16 mtip_bp_bit(phy_interface_t iface)
+{
+	switch (iface) {
+	case PHY_INTERFACE_MODE_1000BASEKX:
+		return MTIP_BP_STAT_1GKX;
+	case PHY_INTERFACE_MODE_10GKR:
+		return MTIP_BP_STAT_10GKR;
+	case PHY_INTERFACE_MODE_25GBASEKR:
+		return MTIP_BP_STAT_25GKR;
+	default:
+		return 0;
+	}
+}
+
+int mtip_anlt_set_opts(struct mtip_anlt *mtip, bool trigger_bp,
+		       bool restart_always)
+{
+	mutex_lock(&mtip->lock);
+	mtip->trigger_bp = trigger_bp;
+	mtip->restart_always = restart_always;
+	mutex_unlock(&mtip->lock);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtip_anlt_set_opts);
 
 enum mtip_anlt_move_mode mtip_anlt_get_move_mode(struct mtip_anlt *mtip)
 {
@@ -433,6 +478,8 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 
 	mtip->catchup_done = false;
 	mtip->requested = PHY_INTERFACE_MODE_NA;
+	mtip->bp_stat = 0;
+	mtip->bp_zero_seen = false;
 	mtip->last_restart = jiffies;
 	mtip->our_restarts++;
 	mtip_anlt_trace(mtip, MTIP_EV_RESTART_OURS, 0);
@@ -490,6 +537,25 @@ static int mtip_anlt_config_forced(struct mtip_anlt *mtip)
 
 static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 				bool force);
+
+static void mtip_anlt_read_bp(struct mtip_anlt *mtip)
+{
+	int bp = mtip_anlt_read(mtip, MTIP_AN_BP_STAT);
+
+	if (bp < 0)
+		return;
+
+	/* Clearing the cached value at a restart does not prove that the block
+	 * cleared 7.48: the trigger needs to have seen it clear
+	 */
+	if (!(bp & (MTIP_BP_STAT_1GKX | MTIP_BP_STAT_10GKR | MTIP_BP_STAT_25GKR)))
+		mtip->bp_zero_seen = true;
+
+	if (bp != mtip->bp_stat) {
+		mtip->bp_stat = bp;
+		mtip_anlt_trace(mtip, MTIP_EV_BPSTAT, bp);
+	}
+}
 
 static int mtip_anlt_config(struct phylink_anlt *anlt,
 			    phy_interface_t interface,
@@ -572,6 +638,7 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 	if (moved && !changed) {
 		bool to_rest = interface == mtip->rest_iface;
 
+		mtip->moved_at = jiffies;
 		mtip->in_move = true;
 		err = mtip_anlt_revalidate(mtip, interface, to_rest);
 		mtip->in_move = false;
@@ -756,8 +823,19 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 	    mtip->an_enabled) {
 		phy_interface_t hcd = mtip_anlt_hcd(mtip);
 
-		if (hcd != PHY_INTERFACE_MODE_NA && hcd != mtip->cur_iface)
-			mtip->move_to = hcd;
+		mtip->trigger_wait = false;
+		if (hcd != PHY_INTERFACE_MODE_NA && hcd != mtip->cur_iface) {
+			/* AN GOOD CHECK: the block says that it negotiated the
+			 * technology (7.48), i.e. both ends finished their
+			 * pages. Leaving earlier strands the partner.
+			 */
+			if (mtip->trigger_bp &&
+			    (!mtip->bp_zero_seen ||
+			     !(mtip->bp_stat & mtip_bp_bit(hcd))))
+				mtip->trigger_wait = true;
+			else
+				mtip->move_to = hcd;
+		}
 	}
 
 	/* The link was up and the block says it is not any more: have it
@@ -817,7 +895,7 @@ static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 
 	mtip_anlt_trace(mtip, MTIP_EV_REVALIDATE, flags);
 
-	if (flags || force)
+	if (flags || force || mtip->restart_always)
 		return mtip_anlt_do_restart(mtip, false);
 
 	/* The negotiation goes on, in the block of the new technology. What
@@ -854,6 +932,7 @@ static void mtip_anlt_do_move(struct mtip_anlt *mtip, phy_interface_t target)
 		err = -EOPNOTSUPP;
 	}
 
+	mtip->moved_at = jiffies;
 	if (!err && mtip->an_enabled && mtip->cur_iface == target)
 		err = mtip_anlt_revalidate(mtip, target, to_rest);
 
@@ -866,13 +945,14 @@ static void mtip_anlt_poll(struct work_struct *work)
 	struct mtip_anlt *mtip = container_of(work, struct mtip_anlt,
 					      work.work);
 	bool changed = false;
-	int stat;
+	int stat, i;
 
 	mutex_lock(&mtip->lock);
 
 	if (!mtip->configured || !mtip->an_enabled)
 		goto out_unlock;
 
+	mtip_anlt_read_bp(mtip);
 	stat = mtip_anlt_read(mtip, MTIP_AN_STAT);
 
 	/* Restart the negotiation when the link of the PCS drops after the
@@ -902,6 +982,39 @@ static void mtip_anlt_poll(struct work_struct *work)
 
 	if (changed)
 		phylink_anlt_change(&mtip->anlt, mtip->up);
+
+	/* The target technology is known but 7.48 does not name it yet: look at
+	 * the block every millisecond or so until it does (the poll period is
+	 * a jiffy, 4 ms, and the work would also have to be queued again)
+	 */
+	for (i = 0; mtip->trigger_wait && mtip->an_enabled && i < 400; i++) {
+		mutex_unlock(&mtip->lock);
+		usleep_range(500, 900);
+		mutex_lock(&mtip->lock);
+		if (!mtip->an_enabled)
+			break;
+		mtip_anlt_read_bp(mtip);
+		stat = mtip_anlt_read(mtip, MTIP_AN_STAT);
+		if (stat >= 0 && mtip_anlt_process_stat(mtip, stat))
+			phylink_anlt_change(&mtip->anlt, mtip->up);
+	}
+
+	/* Liveness: the lane left the resting interface and nothing came of
+	 * it within about twice link_fail_inhibit_timer plus the training time
+	 * of the technology, and no page of a partner was seen in the new block:
+	 * go back to where a partner that rests there can be heard.
+	 */
+	if (mtip->an_enabled && mtip->move_mode != MTIP_MOVE_OFF &&
+	    mtip->rest_iface != PHY_INTERFACE_MODE_NA &&
+	    mtip->cur_iface != mtip->rest_iface && !mtip->in_move &&
+	    mtip->move_to == PHY_INTERFACE_MODE_NA && !mtip->up &&
+	    !mtip->lpa_valid &&
+	    time_after(jiffies, mtip->moved_at + 2 * HZ) &&
+	    time_after(jiffies, mtip->last_restart + 2 * HZ)) {
+		mtip_anlt_trace(mtip, MTIP_EV_LIVENESS, mtip->rest_iface);
+		mtip->move_to = mtip->rest_iface;
+		mtip->moved_at = jiffies;
+	}
 
 	/* Variant B: the lane moved, and phylink still has the interface that
 	 * it configured. Tell it once the block reports the link up: its major
