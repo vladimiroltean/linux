@@ -129,6 +129,7 @@ struct mtip_trace {
  * @move_to: interface that the lane has to be moved to, or NA
  * @in_move: a move is in progress
  * @cfg_iface: the interface that phylink configured, by the last anlt_config()
+ * @requested: the interface asked of phylink by variant A', so that it is asked once
  * @catchup_done: variant B told phylink about the interface of the lane (once
  *	per negotiation, whatever phylink does with it)
  */
@@ -168,6 +169,7 @@ struct mtip_anlt {
 	phy_interface_t move_to;
 	bool in_move;
 	phy_interface_t cfg_iface;
+	phy_interface_t requested;
 	bool catchup_done;
 };
 
@@ -244,6 +246,7 @@ static const char * const mtip_ev_names[MTIP_EV_MAX] = {
 	[MTIP_EV_MAC_CONFIG] = "mac-config",
 	[MTIP_EV_MAC_CONFIG_END] = "mac-config-end",
 	[MTIP_EV_LINK_DOWN_REPORTED] = "link-down-reported",
+	[MTIP_EV_CATCHUP] = "catchup-major-config",
 };
 
 /* The ring, oldest first, as microseconds since the first entry. The ring is
@@ -428,6 +431,7 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 		mtip->move_to = mtip->rest_iface;
 
 	mtip->catchup_done = false;
+	mtip->requested = PHY_INTERFACE_MODE_NA;
 	mtip->last_restart = jiffies;
 	mtip->our_restarts++;
 	mtip_anlt_trace(mtip, MTIP_EV_RESTART_OURS, 0);
@@ -483,12 +487,16 @@ static int mtip_anlt_config_forced(struct mtip_anlt *mtip)
 	return 0;
 }
 
+static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
+				bool force);
+
 static int mtip_anlt_config(struct phylink_anlt *anlt,
 			    phy_interface_t interface,
 			    const unsigned long *advertising)
 {
 	struct mtip_anlt *mtip = to_mtip_anlt(anlt);
 	bool changed = false;
+	bool moved;
 	u16 adv[MTIP_NUM_PAGE_WORDS];
 	int err;
 
@@ -505,8 +513,11 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 			goto out_unlock;
 	}
 
+	moved = mtip->an_enabled && mtip->cur_iface != PHY_INTERFACE_MODE_NA &&
+		mtip->cur_iface != interface;
 	mtip->cur_iface = interface;
 	mtip->cfg_iface = interface;
+	mtip->requested = PHY_INTERFACE_MODE_NA;
 	if (!mtip->an_enabled)
 		mtip->rest_iface = interface;
 
@@ -552,6 +563,21 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 	}
 
 	err = changed;
+
+	/* The lane moved, by phylink's major configuration that this is part
+	 * of: look at the block through the window of the new interface, and
+	 * restart only if the move reset it
+	 */
+	if (moved && !changed) {
+		bool to_rest = interface == mtip->rest_iface;
+
+		mtip->in_move = true;
+		err = mtip_anlt_revalidate(mtip, interface, to_rest);
+		mtip->in_move = false;
+		mtip_anlt_trace(mtip, MTIP_EV_MOVE_END, err);
+		if (err > 0)
+			err = 0;
+	}
 
 out_unlock:
 	mutex_unlock(&mtip->lock);
@@ -793,6 +819,13 @@ static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 	if (flags || force)
 		return mtip_anlt_do_restart(mtip, false);
 
+	/* The negotiation goes on, in the block of the new technology. What
+	 * was learned from the block of the old one (link up, completion,
+	 * partner page) is not about it: read it again, or the first status
+	 * of the new block looks like a link loss.
+	 */
+	mtip_anlt_reset_cache(mtip);
+
 	return 0;
 }
 
@@ -889,8 +922,18 @@ static void mtip_anlt_poll(struct work_struct *work)
 		phy_interface_t target = mtip->move_to;
 
 		mtip->move_to = PHY_INTERFACE_MODE_NA;
-		if (mtip->an_enabled)
+		if (mtip->an_enabled && mtip->move_mode == MTIP_MOVE_A2) {
+			/* phylink does it from its resolve work, and calls
+			 * anlt_config() for the new interface from there
+			 */
+			if (target != mtip->requested) {
+				mtip->requested = target;
+				mtip_anlt_trace(mtip, MTIP_EV_MOVE_START, target);
+				phylink_anlt_request_interface(&mtip->anlt, target);
+			}
+		} else if (mtip->an_enabled) {
 			mtip_anlt_do_move(mtip, target);
+		}
 	}
 
 out_resched:

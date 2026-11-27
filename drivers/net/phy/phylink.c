@@ -1791,27 +1791,6 @@ static void phylink_resolve(struct work_struct *w)
 	} else {
 		phylink_mac_pcs_get_state(pl, &link_state);
 
-		/* The anlt asked for another interface, because the negotiation
-		 * resolved to another technology: take the interface-change
-		 * path below, and read the link again for the new interface.
-		 */
-		if (pl->anlt && !phy) {
-			phy_interface_t req = READ_ONCE(pl->anlt_requested);
-
-			if (req != PHY_INTERFACE_MODE_NA) {
-				WRITE_ONCE(pl->anlt_requested,
-					   PHY_INTERFACE_MODE_NA);
-				if (req != pl->link_config.interface &&
-				    test_bit(req, pl->config->supported_interfaces) &&
-				    phylink_anlt_managed(pl, req)) {
-					link_state.interface = req;
-					link_state.link = false;
-					mac_config = true;
-					retrigger = true;
-				}
-			}
-		}
-
 		/* The PCS may have a latching link-fail indicator. If the link
 		 * was up, bring the link down and re-trigger the resolve.
 		 * Otherwise, re-read the PCS state to get the current status
@@ -1822,6 +1801,28 @@ static void phylink_resolve(struct work_struct *w)
 				retrigger = true;
 			else
 				phylink_mac_pcs_get_state(pl, &link_state);
+		}
+
+		/* The anlt asked for another interface, because the negotiation
+		 * resolved to another technology: take the interface-change
+		 * path below, and read the link again for the new interface. After
+		 * the latched link re-read above, which would put the interface
+		 * of the link configuration back.
+		 */
+		if (pl->anlt && !phy) {
+			phy_interface_t req = xchg(&pl->anlt_requested,
+						   PHY_INTERFACE_MODE_NA);
+
+			if (req != PHY_INTERFACE_MODE_NA) {
+				if (req != pl->link_config.interface &&
+				    test_bit(req, pl->config->supported_interfaces) &&
+				    phylink_anlt_managed(pl, req)) {
+					link_state.interface = req;
+					link_state.link = false;
+					mac_config = true;
+					retrigger = true;
+				}
+			}
 		}
 
 		/* If we have a phy, the "up" state is the union of both the
@@ -2924,6 +2925,11 @@ void phylink_start(struct phylink *pl)
 		netif_carrier_off(pl->netdev);
 
 	pl->pcs_state = PCS_STATE_STARTING;
+
+	/* A request that was left from before the stop must not move the lane
+	 * of the next start
+	 */
+	WRITE_ONCE(pl->anlt_requested, PHY_INTERFACE_MODE_NA);
 
 	/* Apply the link configuration to the MAC when starting. This allows
 	 * a fixed-link to start with the correct parameters, and also

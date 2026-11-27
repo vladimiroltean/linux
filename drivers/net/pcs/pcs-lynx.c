@@ -131,6 +131,8 @@ static ssize_t lynx_pcs_move_mode_write(struct file *file,
 		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_OFF);
 	else if (!strcmp(name, "A"))
 		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_A);
+	else if (!strcmp(name, "A2"))
+		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_A2);
 	else if (!strcmp(name, "B"))
 		err = mtip_anlt_set_move_mode(lynx->mtip, MTIP_MOVE_B);
 	else

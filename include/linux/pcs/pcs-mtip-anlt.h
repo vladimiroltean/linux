@@ -39,6 +39,7 @@ enum mtip_anlt_event {
 enum mtip_anlt_move_mode {
 	MTIP_MOVE_OFF,	/* nobody: the link stays down until the partner agrees */
 	MTIP_MOVE_A,	/* phylink, with a major configuration */
+	MTIP_MOVE_A2,	/* the same, asked for asynchronously */
 	MTIP_MOVE_B,	/* the PCS driver, through the move() method */
 };
 
