@@ -161,7 +161,10 @@ static ssize_t lynx_pcs_opts_write(struct file *file, const char __user *buf,
 				 strstr(s, "trigger=ack") ? MTIP_TRIGGER_ACK :
 				 strstr(s, "trigger=bp") ? MTIP_TRIGGER_BP :
 				 MTIP_TRIGGER_PAGE,
-				 !!strstr(s, "restart=always"));
+				 !!strstr(s, "restart=always"),
+				 strstr(s, "delay=") ?
+				 simple_strtoul(strstr(s, "delay=") + 6, NULL, 10) : 0,
+				 !!strstr(s, "forced=1"));
 
 	return err ? err : count;
 }

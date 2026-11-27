@@ -139,6 +139,12 @@ struct mtip_trace {
  * @bp_stat: last value of 7.48, the technology the block says it negotiated
  * @trigger: what the move waits for
  * @ack_reads: partner pages read in a row with Ack set
+ * @delay_ms: EXPERIMENT: hold the move this long after the trigger is met
+ * @delay_armed: the delay was started
+ * @delay_until: when the delay ends
+ * @forced_after_move: EXPERIMENT: after a move, enter the new technology with AN off
+ * @forced_hw: the block is in that forced state
+ * @forced_until: until when the poll tells phylink to look at the PCS link
  * @trigger_since: when the move started to wait for its trigger, 0 if it does not
  * @last_stat: last AN_STAT seen, for the trace
  * @restart_always: restart the negotiation after every move
@@ -189,6 +195,12 @@ struct mtip_anlt {
 	enum mtip_anlt_trigger trigger;
 	unsigned int ack_reads;
 	unsigned long trigger_since;
+	unsigned int delay_ms;
+	bool delay_armed;
+	ktime_t delay_until;
+	bool forced_after_move;
+	bool forced_hw;
+	unsigned long forced_until;
 	u16 last_stat;
 	bool restart_always;
 	bool trigger_wait;
@@ -317,10 +329,13 @@ static u16 mtip_bp_bit(phy_interface_t iface)
 }
 
 int mtip_anlt_set_opts(struct mtip_anlt *mtip, enum mtip_anlt_trigger trigger,
-		       bool restart_always)
+		       bool restart_always, unsigned int delay_ms,
+		       bool forced_after_move)
 {
 	mutex_lock(&mtip->lock);
 	mtip->trigger = trigger;
+	mtip->delay_ms = delay_ms;
+	mtip->forced_after_move = forced_after_move;
 	mtip->restart_always = restart_always;
 	mutex_unlock(&mtip->lock);
 
@@ -488,6 +503,8 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 	mtip->bp_stat = 0;
 	mtip->ack_reads = 0;
 	mtip->trigger_since = 0;
+	mtip->delay_armed = false;
+	mtip->forced_hw = false;
 	mtip->last_restart = jiffies;
 	mtip->our_restarts++;
 	mtip_anlt_trace(mtip, MTIP_EV_RESTART_OURS, 0);
@@ -864,6 +881,18 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 				break;
 			}
 
+			/* EXPERIMENT: hold the move after the trigger is met */
+			if (go && mtip->delay_ms) {
+				if (!mtip->delay_armed) {
+					mtip->delay_armed = true;
+					mtip->delay_until =
+						ktime_add_ms(ktime_get(),
+							     mtip->delay_ms);
+				}
+				if (ktime_before(ktime_get(), mtip->delay_until))
+					go = false;
+			}
+
 			/* Never wait for ever for a signal that may not come:
 			 * a second for 7.48, 50 ms for the ack of the partner
 			 * (it is not there any more, or never acks). Say so in
@@ -884,6 +913,7 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 
 			if (go) {
 				mtip->trigger_since = 0;
+				mtip->delay_armed = false;
 				mtip->move_to = hcd;
 			} else {
 				mtip->trigger_wait = true;
@@ -951,6 +981,19 @@ static int mtip_anlt_revalidate(struct mtip_anlt *mtip, phy_interface_t iface,
 
 	mtip_anlt_trace(mtip, MTIP_EV_REVALIDATE, flags);
 
+	/* EXPERIMENT: enter the new technology with AN off, so that a partner
+	 * in AN GOOD CHECK only has to wait for the PCS link of this end
+	 */
+	if (mtip->forced_after_move && iface != mtip->rest_iface) {
+		err = mtip_anlt_modify(mtip, MTIP_AN_CTRL, MDIO_AN_CTRL1_ENABLE, 0);
+		if (err)
+			return err;
+		mtip_anlt_reset_cache(mtip);
+		mtip->forced_hw = true;
+		mtip->forced_until = jiffies + 2 * HZ;
+		return 0;
+	}
+
 	if (flags || force || mtip->restart_always)
 		return mtip_anlt_do_restart(mtip, false);
 
@@ -1008,6 +1051,15 @@ static void mtip_anlt_poll(struct work_struct *work)
 	if (!mtip->configured || !mtip->an_enabled)
 		goto out_unlock;
 
+	if (mtip->forced_hw) {
+		/* The PCS is read by phylink: have it look, until it saw the
+		 * link or gave up
+		 */
+		if (time_before(jiffies, mtip->forced_until))
+			phylink_anlt_change(&mtip->anlt, true);
+		goto out_resched;
+	}
+
 	mtip_anlt_read_bp(mtip);
 	stat = mtip_anlt_read(mtip, MTIP_AN_STAT);
 
@@ -1064,7 +1116,7 @@ static void mtip_anlt_poll(struct work_struct *work)
 	    mtip->rest_iface != PHY_INTERFACE_MODE_NA &&
 	    mtip->cur_iface != mtip->rest_iface && !mtip->in_move &&
 	    mtip->move_to == PHY_INTERFACE_MODE_NA && !mtip->up &&
-	    !mtip->lpa_valid &&
+	    !mtip->lpa_valid && !mtip->forced_hw &&
 	    time_after(jiffies, mtip->moved_at + 2 * HZ) &&
 	    time_after(jiffies, mtip->last_restart + 2 * HZ)) {
 		mtip_anlt_trace(mtip, MTIP_EV_LIVENESS, mtip->rest_iface);
@@ -1153,7 +1205,7 @@ static void mtip_anlt_get_state(struct phylink_anlt *anlt,
 	}
 	state->duplex = DUPLEX_FULL;
 
-	if (!mtip->an_enabled)
+	if (!mtip->an_enabled || mtip->forced_hw)
 		goto out_unlock;
 
 	state->an_complete = mtip->complete;

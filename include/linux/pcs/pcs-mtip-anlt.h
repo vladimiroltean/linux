@@ -92,7 +92,8 @@ enum mtip_anlt_trigger {
 };
 
 int mtip_anlt_set_opts(struct mtip_anlt *mtip, enum mtip_anlt_trigger trigger,
-		       bool restart_always);
+		       bool restart_always, unsigned int delay_ms,
+		       bool forced_after_move);
 int mtip_anlt_set_move_mode(struct mtip_anlt *mtip,
 			    enum mtip_anlt_move_mode mode);
 enum mtip_anlt_move_mode mtip_anlt_get_move_mode(struct mtip_anlt *mtip);
