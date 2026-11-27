@@ -282,6 +282,7 @@ static enum dpmac_eth_if dpmac_eth_if_mode(phy_interface_t if_mode)
 	case PHY_INTERFACE_MODE_1000BASEKX:
 		return DPMAC_ETH_IF_1000BASEX;
 	case PHY_INTERFACE_MODE_25GBASER:
+	case PHY_INTERFACE_MODE_25GBASEKR:
 		return DPMAC_ETH_IF_CAUI;
 	default:
 		return DPMAC_ETH_IF_MII;
@@ -586,7 +587,8 @@ static void dpaa2_mac_set_supported_interfaces(struct dpaa2_mac *mac)
 		 * to negotiate them
 		 */
 		if ((intf == PHY_INTERFACE_MODE_1000BASEKX ||
-		     intf == PHY_INTERFACE_MODE_10GKR) &&
+		     intf == PHY_INTERFACE_MODE_10GKR ||
+		     intf == PHY_INTERFACE_MODE_25GBASEKR) &&
 		    !mac->phylink_config.anlt)
 			continue;
 
@@ -722,7 +724,8 @@ int dpaa2_mac_connect(struct dpaa2_mac *mac)
 	 * without in-band status, and runs it with.
 	 */
 	if (mac->if_mode == PHY_INTERFACE_MODE_1000BASEKX ||
-	    (mac->if_mode == PHY_INTERFACE_MODE_10GKR &&
+	    ((mac->if_mode == PHY_INTERFACE_MODE_10GKR ||
+	      mac->if_mode == PHY_INTERFACE_MODE_25GBASEKR) &&
 	     dpaa2_mac_wants_inband(dpmac_node))) {
 		err = dpaa2_mac_anlt_setup(mac, dpmac_node);
 		if (err)
