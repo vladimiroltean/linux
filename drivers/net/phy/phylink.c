@@ -702,6 +702,19 @@ static int phylink_validate(struct phylink *pl, unsigned long *supported,
 	if (!test_bit(state->interface, interfaces))
 		return -EINVAL;
 
+	/* The negotiation can end in any technology of the anlt that the MAC
+	 * supports, not only in the one that the link starts in: what can be
+	 * advertised is the union of them.
+	 */
+	if (phylink_anlt_managed(pl, state->interface)) {
+		DECLARE_PHY_INTERFACE_MASK(anlt_ifaces);
+
+		phy_interface_and(anlt_ifaces, pl->anlt_interfaces, interfaces);
+
+		return phylink_validate_mask(pl, NULL, supported, state,
+					     anlt_ifaces);
+	}
+
 	return phylink_validate_mac_and_pcs(pl, supported, state);
 }
 
@@ -910,6 +923,13 @@ static int phylink_parse_mode(struct phylink *pl,
 				    phy_modes(pl->link_config.interface));
 			return -EINVAL;
 		}
+
+		/* The negotiation may end in another technology than the one
+		 * the link starts in: what phylink_validate() takes the union
+		 * of is not what the starting interface alone allows
+		 */
+		if (phylink_anlt_managed(pl, pl->link_config.interface))
+			linkmode_fill(pl->supported);
 
 		linkmode_copy(pl->link_config.advertising, pl->supported);
 
