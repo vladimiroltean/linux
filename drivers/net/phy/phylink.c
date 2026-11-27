@@ -2789,6 +2789,54 @@ void phylink_anlt_change(struct phylink_anlt *anlt, bool up)
 }
 EXPORT_SYMBOL_GPL(phylink_anlt_change);
 
+/**
+ * phylink_anlt_resolved() - the negotiation resolved to another interface
+ * @anlt: pointer to the &struct phylink_anlt passed in &phylink_config.anlt
+ * @interface: the interface of the technology that the negotiation resolved to
+ *
+ * PROTO. Called by the Clause 73 block from its own work, as soon as it knows
+ * the highest common technology, with none of its own locks held. Does what
+ * phylink_resolve() does for a PHY that reports a new interface: the link is
+ * forced down, a major configuration is done for @interface (the MAC moves
+ * the lane in mac_config()), and the interface becomes the one of the link.
+ * Does nothing if phylink is stopped, has a PHY, already runs @interface, or
+ * the anlt does not manage it. It sleeps and takes phydev_mutex and
+ * state_mutex, in this order, but not the rtnl lock: phylink_stop() holds it
+ * and waits for the work of the block.
+ */
+void phylink_anlt_resolved(struct phylink_anlt *anlt, phy_interface_t interface)
+{
+	struct phylink *pl = anlt->pl;
+	struct phylink_link_state state;
+
+	if (!pl)
+		return;
+
+	mutex_lock(&pl->phydev_mutex);
+	mutex_lock(&pl->state_mutex);
+
+	if (pl->phylink_disable_state || pl->phydev ||
+	    interface == pl->link_config.interface ||
+	    !test_bit(interface, pl->config->supported_interfaces) ||
+	    !phylink_anlt_managed(pl, interface))
+		goto out;
+
+	state = pl->link_config;
+	state.interface = interface;
+
+	if (phylink_link_is_up(pl)) {
+		phylink_link_down(pl);
+		pl->old_link_state = false;
+	}
+
+	phylink_major_config(pl, false, &state);
+	pl->link_config.interface = interface;
+out:
+	mutex_unlock(&pl->state_mutex);
+	mutex_unlock(&pl->phydev_mutex);
+}
+EXPORT_SYMBOL_GPL(phylink_anlt_resolved);
+
 static irqreturn_t phylink_link_handler(int irq, void *data)
 {
 	struct phylink *pl = data;
@@ -2811,6 +2859,14 @@ void phylink_start(struct phylink *pl)
 	bool poll = false;
 
 	ASSERT_RTNL();
+
+	/* A link that a negotiation moved to another interface starts again
+	 * from the interface of the firmware node: that is where 1000Base-KX
+	 * has to rest for the parallel detection of Clause 73.
+	 */
+	if (phylink_anlt_managed(pl, pl->link_config.interface) &&
+	    pl->link_interface != PHY_INTERFACE_MODE_NA)
+		pl->link_config.interface = pl->link_interface;
 
 	phylink_info(pl, "configuring for %s/%s link mode\n",
 		     phylink_an_mode_str(pl->req_link_an_mode),
