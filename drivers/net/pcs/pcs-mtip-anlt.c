@@ -142,7 +142,6 @@ struct mtip_trace {
  * @trigger_since: when the move started to wait for its trigger, 0 if it does not
  * @last_stat: last AN_STAT seen, for the trace
  * @restart_always: restart the negotiation after every move
- * @bp_zero_seen: 7.48 was read with no technology bit since the last restart
  * @trigger_wait: the target is known, 7.48 does not name it yet
  * @moved_at: when the lane was last moved, for the liveness rule
  * @catchup_done: variant B told phylink about the interface of the lane (once
@@ -193,7 +192,6 @@ struct mtip_anlt {
 	u16 last_stat;
 	bool restart_always;
 	bool trigger_wait;
-	bool bp_zero_seen;
 	unsigned long moved_at;
 };
 
@@ -488,7 +486,6 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 	mtip->catchup_done = false;
 	mtip->requested = PHY_INTERFACE_MODE_NA;
 	mtip->bp_stat = 0;
-	mtip->bp_zero_seen = false;
 	mtip->ack_reads = 0;
 	mtip->trigger_since = 0;
 	mtip->last_restart = jiffies;
@@ -555,12 +552,6 @@ static void mtip_anlt_read_bp(struct mtip_anlt *mtip)
 
 	if (bp < 0)
 		return;
-
-	/* Clearing the cached value at a restart does not prove that the block
-	 * cleared 7.48: the trigger needs to have seen it clear
-	 */
-	if (!(bp & (MTIP_BP_STAT_1GKX | MTIP_BP_STAT_10GKR | MTIP_BP_STAT_25GKR)))
-		mtip->bp_zero_seen = true;
 
 	if (bp != mtip->bp_stat) {
 		mtip->bp_stat = bp;
@@ -855,8 +846,13 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 
 			switch (mtip->trigger) {
 			case MTIP_TRIGGER_BP:
-				go = mtip->bp_zero_seen &&
-				     (mtip->bp_stat & mtip_bp_bit(hcd));
+				/* The bit of the RESOLVED technology: it is
+				 * not the technology that the lane is in, so
+				 * a stale value does not satisfy it. Waiting
+				 * for it is what the downstream driver does
+				 * before it acts on a page (AN_GOOD_CHECK).
+				 */
+				go = mtip->bp_stat & mtip_bp_bit(hcd);
 				break;
 			case MTIP_TRIGGER_ACK:
 				go = mtip->ack_reads >= 1;
@@ -868,16 +864,17 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 				break;
 			}
 
-			/* The ack never comes (the partner is not there any
-			 * more, or never acks): do not wait for ever, fall
-			 * back to the page trigger
+			/* Never wait for ever for a signal that may not come:
+			 * a second for 7.48, 50 ms for the ack of the partner
+			 * (it is not there any more, or never acks). Say so in
+			 * the trace, or a premature move looks like a good one.
 			 */
-			if (!go && mtip->trigger != MTIP_TRIGGER_PAGE &&
-			    mtip->trigger != MTIP_TRIGGER_BP) {
+			if (!go && mtip->trigger != MTIP_TRIGGER_PAGE) {
 				if (!mtip->trigger_since)
 					mtip->trigger_since = jiffies;
 				if (time_after(jiffies, mtip->trigger_since +
-						msecs_to_jiffies(50))) {
+					       (mtip->trigger == MTIP_TRIGGER_BP ?
+						HZ : msecs_to_jiffies(50)))) {
 					mtip_anlt_trace(mtip,
 							MTIP_EV_TRIGGER_TIMEOUT,
 							mtip->trigger);
@@ -891,6 +888,9 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 			} else {
 				mtip->trigger_wait = true;
 			}
+		} else {
+			/* No move is pending */
+			mtip->trigger_since = 0;
 		}
 	}
 
@@ -1043,9 +1043,9 @@ static void mtip_anlt_poll(struct work_struct *work)
 	 * the block every millisecond or so until it does (the poll period is
 	 * a jiffy, 4 ms, and the work would also have to be queued again)
 	 */
-	for (i = 0; mtip->trigger_wait && mtip->an_enabled && i < 400; i++) {
+	for (i = 0; mtip->trigger_wait && mtip->an_enabled && i < 600; i++) {
 		mutex_unlock(&mtip->lock);
-		usleep_range(500, 900);
+		usleep_range(100, 200);
 		mutex_lock(&mtip->lock);
 		if (!mtip->an_enabled)
 			break;
