@@ -29,6 +29,9 @@ enum mtip_anlt_event {
 	MTIP_EV_MAC_CONFIG,	/* MAC: mac_config() entered, arg: interface */
 	MTIP_EV_MAC_CONFIG_END,	/* MAC: mac_config() done */
 	MTIP_EV_LINK_DOWN_REPORTED, /* phylink_anlt_change(down) */
+	MTIP_EV_TRIGGER_TIMEOUT, /* the trigger did not come in time, arg: trigger */
+	MTIP_EV_STAT,		/* 7.1 changed, arg: its value */
+	MTIP_EV_LPA,		/* partner base page read, arg: word 0 (Ack = bit 14) */
 	MTIP_EV_BPSTAT,		/* 7.48 changed, arg: its value */
 	MTIP_EV_LIVENESS,	/* away from rest without a link, going back */
 	MTIP_EV_CATCHUP,	/* B: phylink told the new interface, arg: it */
@@ -80,8 +83,16 @@ void mtip_anlt_destroy(struct mtip_anlt *mtip);
 struct phylink_anlt *mtip_anlt_to_phylink(struct mtip_anlt *mtip);
 void mtip_anlt_trace(struct mtip_anlt *mtip, enum mtip_anlt_event ev, u32 arg);
 void mtip_anlt_trace_show(struct mtip_anlt *mtip, struct seq_file *m);
-int mtip_anlt_set_opts(struct mtip_anlt *mtip, bool trigger_bp,
-			bool restart_always);
+/* PROTO: what the move waits for */
+enum mtip_anlt_trigger {
+	MTIP_TRIGGER_PAGE,	/* the partner base page */
+	MTIP_TRIGGER_BP,	/* 7.48 names the target technology */
+	MTIP_TRIGGER_ACK,	/* the partner page has Ack set */
+	MTIP_TRIGGER_ACK2,	/* two partner pages in a row with Ack set */
+};
+
+int mtip_anlt_set_opts(struct mtip_anlt *mtip, enum mtip_anlt_trigger trigger,
+		       bool restart_always);
 int mtip_anlt_set_move_mode(struct mtip_anlt *mtip,
 			    enum mtip_anlt_move_mode mode);
 enum mtip_anlt_move_mode mtip_anlt_get_move_mode(struct mtip_anlt *mtip);

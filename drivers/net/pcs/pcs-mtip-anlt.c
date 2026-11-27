@@ -137,7 +137,10 @@ struct mtip_trace {
  * @cfg_iface: the interface that phylink configured, by the last anlt_config()
  * @requested: the interface asked of phylink by variant A', so that it is asked once
  * @bp_stat: last value of 7.48, the technology the block says it negotiated
- * @trigger_bp: move only when 7.48 names the target technology (AN GOOD CHECK)
+ * @trigger: what the move waits for
+ * @ack_reads: partner pages read in a row with Ack set
+ * @trigger_since: when the move started to wait for its trigger, 0 if it does not
+ * @last_stat: last AN_STAT seen, for the trace
  * @restart_always: restart the negotiation after every move
  * @bp_zero_seen: 7.48 was read with no technology bit since the last restart
  * @trigger_wait: the target is known, 7.48 does not name it yet
@@ -184,7 +187,10 @@ struct mtip_anlt {
 	phy_interface_t requested;
 	bool catchup_done;
 	u16 bp_stat;
-	bool trigger_bp;
+	enum mtip_anlt_trigger trigger;
+	unsigned int ack_reads;
+	unsigned long trigger_since;
+	u16 last_stat;
 	bool restart_always;
 	bool trigger_wait;
 	bool bp_zero_seen;
@@ -265,6 +271,9 @@ static const char * const mtip_ev_names[MTIP_EV_MAX] = {
 	[MTIP_EV_MAC_CONFIG_END] = "mac-config-end",
 	[MTIP_EV_LINK_DOWN_REPORTED] = "link-down-reported",
 	[MTIP_EV_CATCHUP] = "catchup-major-config",
+	[MTIP_EV_TRIGGER_TIMEOUT] = "trigger-timeout",
+	[MTIP_EV_STAT] = "an-stat-7.1",
+	[MTIP_EV_LPA] = "partner-page-w0",
 	[MTIP_EV_BPSTAT] = "bp-status-7.48",
 	[MTIP_EV_LIVENESS] = "liveness-back-to-rest",
 };
@@ -309,11 +318,11 @@ static u16 mtip_bp_bit(phy_interface_t iface)
 	}
 }
 
-int mtip_anlt_set_opts(struct mtip_anlt *mtip, bool trigger_bp,
+int mtip_anlt_set_opts(struct mtip_anlt *mtip, enum mtip_anlt_trigger trigger,
 		       bool restart_always)
 {
 	mutex_lock(&mtip->lock);
-	mtip->trigger_bp = trigger_bp;
+	mtip->trigger = trigger;
 	mtip->restart_always = restart_always;
 	mutex_unlock(&mtip->lock);
 
@@ -480,6 +489,8 @@ static int mtip_anlt_do_restart(struct mtip_anlt *mtip, bool link_may_be_up)
 	mtip->requested = PHY_INTERFACE_MODE_NA;
 	mtip->bp_stat = 0;
 	mtip->bp_zero_seen = false;
+	mtip->ack_reads = 0;
+	mtip->trigger_since = 0;
 	mtip->last_restart = jiffies;
 	mtip->our_restarts++;
 	mtip_anlt_trace(mtip, MTIP_EV_RESTART_OURS, 0);
@@ -712,6 +723,11 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 	u16 lpa[MTIP_NUM_PAGE_WORDS];
 	int err;
 
+	if (stat != mtip->last_stat) {
+		mtip->last_stat = stat;
+		mtip_anlt_trace(mtip, MTIP_EV_STAT, stat);
+	}
+
 	/* The page received bit is read-to-clear: if reading the page failed,
 	 * try again as long as the partner says it has one
 	 */
@@ -724,6 +740,12 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 					    ERR_PTR(err));
 			return false;
 		}
+
+		mtip_anlt_trace(mtip, MTIP_EV_LPA, lpa[0]);
+		if (lpa[0] & MDIO_AN_C73_0_ACK)
+			mtip->ack_reads++;
+		else
+			mtip->ack_reads = 0;
 
 		if (!mtip->lpa_valid || memcmp(lpa, mtip->lpa, sizeof(lpa))) {
 			memcpy(mtip->lpa, lpa, sizeof(lpa));
@@ -829,12 +851,46 @@ static bool mtip_anlt_process_stat(struct mtip_anlt *mtip, u16 stat)
 			 * technology (7.48), i.e. both ends finished their
 			 * pages. Leaving earlier strands the partner.
 			 */
-			if (mtip->trigger_bp &&
-			    (!mtip->bp_zero_seen ||
-			     !(mtip->bp_stat & mtip_bp_bit(hcd))))
-				mtip->trigger_wait = true;
-			else
+			bool go = true;
+
+			switch (mtip->trigger) {
+			case MTIP_TRIGGER_BP:
+				go = mtip->bp_zero_seen &&
+				     (mtip->bp_stat & mtip_bp_bit(hcd));
+				break;
+			case MTIP_TRIGGER_ACK:
+				go = mtip->ack_reads >= 1;
+				break;
+			case MTIP_TRIGGER_ACK2:
+				go = mtip->ack_reads >= 2;
+				break;
+			default:
+				break;
+			}
+
+			/* The ack never comes (the partner is not there any
+			 * more, or never acks): do not wait for ever, fall
+			 * back to the page trigger
+			 */
+			if (!go && mtip->trigger != MTIP_TRIGGER_PAGE &&
+			    mtip->trigger != MTIP_TRIGGER_BP) {
+				if (!mtip->trigger_since)
+					mtip->trigger_since = jiffies;
+				if (time_after(jiffies, mtip->trigger_since +
+						msecs_to_jiffies(50))) {
+					mtip_anlt_trace(mtip,
+							MTIP_EV_TRIGGER_TIMEOUT,
+							mtip->trigger);
+					go = true;
+				}
+			}
+
+			if (go) {
+				mtip->trigger_since = 0;
 				mtip->move_to = hcd;
+			} else {
+				mtip->trigger_wait = true;
+			}
 		}
 	}
 

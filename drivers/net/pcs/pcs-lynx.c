@@ -156,7 +156,11 @@ static ssize_t lynx_pcs_opts_write(struct file *file, const char __user *buf,
 	s[count] = 0;
 
 	/* "trigger=bp|page restart=always|auto" */
-	err = mtip_anlt_set_opts(lynx->mtip, !!strstr(s, "trigger=bp"),
+	err = mtip_anlt_set_opts(lynx->mtip,
+				 strstr(s, "trigger=ack2") ? MTIP_TRIGGER_ACK2 :
+				 strstr(s, "trigger=ack") ? MTIP_TRIGGER_ACK :
+				 strstr(s, "trigger=bp") ? MTIP_TRIGGER_BP :
+				 MTIP_TRIGGER_PAGE,
 				 !!strstr(s, "restart=always"));
 
 	return err ? err : count;
