@@ -39,6 +39,13 @@ struct lynx_pcs {
 	 */
 	bool lx2160a;
 	bool nonstd_an_regs;
+	/* The block of 25G and faster technologies answers at an address of
+	 * its own on the bus of the PCS (LX2160A: 4 + lane id mod 4, left at its
+	 * reset value by the boot flow, given in the firmware node for now).
+	 * NULL if there is none.
+	 */
+	struct mdio_device *anlt_mdio;
+	struct mdio_device *an_mdio;
 	struct dentry *dbg;
 };
 
@@ -123,6 +130,7 @@ static unsigned int lynx_pcs_inband_caps(struct phylink_pcs *pcs,
 
 	case PHY_INTERFACE_MODE_1000BASEKX:
 	case PHY_INTERFACE_MODE_10GKR:
+	case PHY_INTERFACE_MODE_25GBASEKR:
 		/* Clause 73 negotiates the medium, there is no MAC-PCS in-band
 		 * exchange to enable or disable.
 		 */
@@ -193,6 +201,7 @@ static void lynx_pcs_get_state(struct phylink_pcs *pcs, unsigned int neg_mode,
 	case PHY_INTERFACE_MODE_10GBASER:
 	case PHY_INTERFACE_MODE_10GKR:
 	case PHY_INTERFACE_MODE_25GBASER:
+	case PHY_INTERFACE_MODE_25GBASEKR:
 		phylink_mii_c45_pcs_get_state(lynx->mdio, state);
 		break;
 	case PHY_INTERFACE_MODE_1000BASEKX:
@@ -357,7 +366,8 @@ static int lynx_pcs_config(struct phylink_pcs *pcs, unsigned int neg_mode,
 	case PHY_INTERFACE_MODE_10GBASER:
 	case PHY_INTERFACE_MODE_10GKR:
 	case PHY_INTERFACE_MODE_25GBASER:
-		/* Nothing to do here for 10GBASER, 10GKR and 25GBASER */
+	case PHY_INTERFACE_MODE_25GBASEKR:
+		/* Nothing to do here for 10GBASER, 10GKR, 25GBASER, 25GBASEKR */
 		break;
 	default:
 		return -EOPNOTSUPP;
@@ -451,6 +461,7 @@ static const phy_interface_t lynx_interfaces[] = {
 	PHY_INTERFACE_MODE_10GBASER,
 	PHY_INTERFACE_MODE_10GKR,
 	PHY_INTERFACE_MODE_25GBASER,
+	PHY_INTERFACE_MODE_25GBASEKR,
 	PHY_INTERFACE_MODE_USXGMII,
 	PHY_INTERFACE_MODE_10G_QXGMII,
 };
@@ -485,7 +496,7 @@ static int lynx_pcs_anlt_read(void *ctx, int reg)
 {
 	struct lynx_pcs *lynx = ctx;
 
-	return mdiodev_c45_read(lynx->mdio, MDIO_MMD_AN,
+	return mdiodev_c45_read(lynx->an_mdio, MDIO_MMD_AN,
 				lynx_pcs_anlt_reg(lynx, reg));
 }
 
@@ -493,7 +504,7 @@ static int lynx_pcs_anlt_write(void *ctx, int reg, u16 val)
 {
 	struct lynx_pcs *lynx = ctx;
 
-	return mdiodev_c45_write(lynx->mdio, MDIO_MMD_AN,
+	return mdiodev_c45_write(lynx->an_mdio, MDIO_MMD_AN,
 				 lynx_pcs_anlt_reg(lynx, reg), val);
 }
 
@@ -501,7 +512,7 @@ static int lynx_pcs_anlt_modify(void *ctx, int reg, u16 mask, u16 val)
 {
 	struct lynx_pcs *lynx = ctx;
 
-	return mdiodev_c45_modify(lynx->mdio, MDIO_MMD_AN,
+	return mdiodev_c45_modify(lynx->an_mdio, MDIO_MMD_AN,
 				  lynx_pcs_anlt_reg(lynx, reg), mask, val);
 }
 
@@ -517,9 +528,17 @@ static int lynx_pcs_anlt_window(void *ctx, phy_interface_t interface)
 	switch (interface) {
 	case PHY_INTERFACE_MODE_1000BASEKX:
 		lynx->nonstd_an_regs = false;
+		lynx->an_mdio = lynx->mdio;
 		return 0;
 	case PHY_INTERFACE_MODE_10GKR:
 		lynx->nonstd_an_regs = lynx->lx2160a;
+		lynx->an_mdio = lynx->mdio;
+		return 0;
+	case PHY_INTERFACE_MODE_25GBASEKR:
+		if (!lynx->anlt_mdio)
+			return -ENODEV;
+		lynx->nonstd_an_regs = lynx->lx2160a;
+		lynx->an_mdio = lynx->anlt_mdio;
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -550,6 +569,7 @@ static struct phylink_pcs *lynx_pcs_create(struct mdio_device *mdio)
 
 	mdio_device_get(mdio);
 	lynx->mdio = mdio;
+	lynx->an_mdio = mdio;
 	lynx->pcs.ops = &lynx_pcs_phylink_ops;
 	lynx->pcs.poll = true;
 
@@ -620,9 +640,17 @@ struct phylink_pcs *lynx_pcs_create_fwnode(struct fwnode_handle *node)
 		return ERR_PTR(-EPROBE_DEFER);
 
 	pcs = lynx_pcs_create(mdio);
-	if (!IS_ERR(pcs))
-		phylink_pcs_to_lynx(pcs)->lx2160a =
-			fwnode_device_is_compatible(node, "fsl,lx2160a-lynx-pcs");
+	if (!IS_ERR(pcs)) {
+		struct lynx_pcs *lynx = phylink_pcs_to_lynx(pcs);
+		u32 addr;
+
+		lynx->lx2160a = fwnode_device_is_compatible(node, "fsl,lx2160a-lynx-pcs");
+		if (!fwnode_property_read_u32(node, "fsl,anlt-mdio-address", &addr)) {
+			lynx->anlt_mdio = mdio_device_create(mdio->bus, addr);
+			if (IS_ERR(lynx->anlt_mdio))
+				lynx->anlt_mdio = NULL;
+		}
+	}
 
 	/* lynx_create() has taken a refcount on the mdiodev if it was
 	 * successful. If lynx_create() fails, this will free the mdio
@@ -642,6 +670,9 @@ void lynx_pcs_destroy(struct phylink_pcs *pcs)
 
 	debugfs_remove(lynx->dbg);
 	mtip_anlt_destroy(lynx->mtip);
+	/* After the library: stopping the block still writes AN_CTRL */
+	if (lynx->anlt_mdio)
+		mdio_device_free(lynx->anlt_mdio);
 	mdio_device_put(lynx->mdio);
 	kfree(lynx);
 }

@@ -211,6 +211,8 @@ static void mtip_anlt_base_page(const unsigned long *advertising, u16 *words)
 	for_each_set_bit(bit, advertising, __ETHTOOL_LINK_MODE_MASK_NBITS) {
 		if (bit == ETHTOOL_LINK_MODE_1000baseKX_Full_BIT ||
 		    bit == ETHTOOL_LINK_MODE_10000baseKR_Full_BIT ||
+		    bit == ETHTOOL_LINK_MODE_25000baseKR_Full_BIT ||
+		    bit == ETHTOOL_LINK_MODE_25000baseCR_Full_BIT ||
 		    bit == ETHTOOL_LINK_MODE_Pause_BIT ||
 		    bit == ETHTOOL_LINK_MODE_Asym_Pause_BIT)
 			linkmode_set_bit(bit, modes);
@@ -328,11 +330,14 @@ static void mtip_anlt_get_caps(struct phylink_anlt *anlt,
 {
 	__set_bit(PHY_INTERFACE_MODE_1000BASEKX, interfaces);
 	__set_bit(PHY_INTERFACE_MODE_10GKR, interfaces);
+	__set_bit(PHY_INTERFACE_MODE_25GBASEKR, interfaces);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Pause_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_Asym_Pause_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT, linkmodes);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, linkmodes);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_25000baseKR_Full_BIT, linkmodes);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_25000baseCR_Full_BIT, linkmodes);
 }
 
 /* Autoneg off: the block is stopped, and the link is then whatever the PCS
@@ -366,7 +371,8 @@ static int mtip_anlt_config(struct phylink_anlt *anlt,
 	int err;
 
 	if (interface != PHY_INTERFACE_MODE_1000BASEKX &&
-	    interface != PHY_INTERFACE_MODE_10GKR)
+	    interface != PHY_INTERFACE_MODE_10GKR &&
+	    interface != PHY_INTERFACE_MODE_25GBASEKR)
 		return -EINVAL;
 
 	mutex_lock(&mtip->lock);
@@ -458,6 +464,9 @@ static phy_interface_t mtip_anlt_hcd(struct mtip_anlt *mtip)
 	mii_c73_mod_linkmode(ours, mtip->adv);
 	mii_c73_mod_linkmode(theirs, mtip->lpa);
 
+	if (linkmode_test_bit(ETHTOOL_LINK_MODE_25000baseKR_Full_BIT, ours) &&
+	    linkmode_test_bit(ETHTOOL_LINK_MODE_25000baseKR_Full_BIT, theirs))
+		return PHY_INTERFACE_MODE_25GBASEKR;
 	if (linkmode_test_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, ours) &&
 	    linkmode_test_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, theirs))
 		return PHY_INTERFACE_MODE_10GKR;
@@ -670,8 +679,17 @@ static void mtip_anlt_get_state(struct phylink_anlt *anlt,
 	if (!mtip->configured)
 		goto out_unlock;
 
-	state->speed = state->interface == PHY_INTERFACE_MODE_10GKR ?
-		       SPEED_10000 : SPEED_1000;
+	switch (state->interface) {
+	case PHY_INTERFACE_MODE_25GBASEKR:
+		state->speed = SPEED_25000;
+		break;
+	case PHY_INTERFACE_MODE_10GKR:
+		state->speed = SPEED_10000;
+		break;
+	default:
+		state->speed = SPEED_1000;
+		break;
+	}
 	state->duplex = DUPLEX_FULL;
 
 	if (!mtip->an_enabled)
@@ -707,6 +725,8 @@ static void mtip_anlt_get_state(struct phylink_anlt *anlt,
 	linkmode_zero(kx);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_1000baseKX_Full_BIT, kx);
 	linkmode_set_bit(ETHTOOL_LINK_MODE_10000baseKR_Full_BIT, kx);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_25000baseKR_Full_BIT, kx);
+	linkmode_set_bit(ETHTOOL_LINK_MODE_25000baseCR_Full_BIT, kx);
 	linkmode_and(kx, kx, state->advertising);
 	linkmode_and(kx, kx, state->lp_advertising);
 	if (linkmode_empty(kx))
